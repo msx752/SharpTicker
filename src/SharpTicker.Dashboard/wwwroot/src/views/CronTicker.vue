@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isCancel } from 'axios'
 import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch, type Ref } from 'vue'
 import { cronTickerService } from '@/http/services/cronTickerService'
 import { Status } from '@/http/services/types/base/baseHttpResponse.types'
@@ -28,7 +29,7 @@ import { copyText } from '@/utilities/clipboard'
 import { useRoute, useRouter } from 'vue-router'
 import { useDisplay } from 'vuetify'
 import CronTickerDetailPanel from '@/components/crontickerComponents/CronTickerDetailPanel.vue'
-import { jobIdFromQuery, PANEL_BESIDE_LIST_MIN_WIDTH, queryWithJob } from '@/utilities/jobDetail'
+import { jobIdFromQuery, nameParts, PANEL_BESIDE_LIST_MIN_WIDTH, queryWithJob } from '@/utilities/jobDetail'
 import type { GetCronTickerResponse as CronRow } from '@/http/services/types/cronTickerService.types'
 
 const getCronTickerRangeGraphData = cronTickerService.getTimeTickersGraphDataRange()
@@ -113,6 +114,8 @@ const loadPageData = async () => {
     }
     listVersion.value++
   } catch (error) {
+    // A newer load cancels the one still running (a live update, a quick filter change): that is not a failure.
+    if (isCancel(error)) return
     console.error('Failed to load paginated data:', error)
   }
 }
@@ -857,7 +860,7 @@ const headersWithoutReadable = computed(() => {
   return [
     { title: 'Function', key: 'function', sortable: true, visibility: true, minWidth: '180px' },
     { title: 'Enabled', key: 'isEnabled', sortable: false, visibility: true },
-    { title: 'Schedule', key: 'expression', sortable: true, visibility: true, minWidth: '190px' },
+    { title: 'Schedule', key: 'expression', sortable: true, visibility: true, minWidth: '176px' },
     { title: 'Last Run', key: 'lastRun', sortable: false, visibility: true, cellProps: { class: 'cell-nowrap' } },
     { title: 'Next Run', key: 'nextRun', sortable: false, visibility: true, cellProps: { class: 'cell-nowrap' } },
     { title: 'Request Type', key: 'requestType', sortable: false, visibility: true },
@@ -955,10 +958,6 @@ const refreshData = async () => {
                 <v-icon size="small" class="mr-1">mdi-pause-circle-outline</v-icon>
                 Disabled {{ disabledCount }}
               </v-chip>
-            </div>
-
-            <!-- Utility Actions Group -->
-            <div class="utility-actions">
               <v-btn
                 icon
                 size="small"
@@ -995,7 +994,7 @@ const refreshData = async () => {
                 :aria-label="`Show the details of ${item.function}`"
                 @click.stop="openCronPanel(item.id)"
               >
-                {{ item.function }}
+                <template v-for="(part, i) in nameParts(item.function)" :key="i"><wbr v-if="i" />{{ part }}</template>
               </button>
             </template>
 
@@ -1051,6 +1050,14 @@ const refreshData = async () => {
                 :title="item.isEnabled ? item.nextRun : undefined"
                 >{{ nextRunText(item, clock) }}</span
               >
+            </template>
+
+            <template v-slot:item.requestType="{ item }">
+              <span :class="{ 'empty-value': !item.requestType || item.requestType === '—' }">{{ item.requestType || '—' }}</span>
+            </template>
+
+            <template v-slot:item.description="{ item }">
+              <span :class="{ 'empty-value': !item.description }">{{ item.description || '—' }}</span>
             </template>
 
             <template v-slot:item.retryIntervals="{ item }">
@@ -1393,7 +1400,7 @@ const refreshData = async () => {
   box-shadow: none;
 }
 
-.btn-text {
+.chart-btn-vertical .btn-text {
   font-size: 0.7rem;
   line-height: 1;
   font-weight: 600;
@@ -1671,8 +1678,7 @@ const refreshData = async () => {
 .table-controls {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 20px;
+  gap: 12px 20px;
   flex-wrap: wrap;
   width: 100%;
 }
@@ -1736,11 +1742,11 @@ const refreshData = async () => {
 
 /* Search and Info Group */
 .search-info-group {
+  /* The count sits at the right, next to the refresh, as on the Time Tickers list */
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex: 1;
-  justify-content: center;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .status-chip {
@@ -2087,6 +2093,11 @@ const refreshData = async () => {
   white-space: nowrap;
 }
 
+/* An empty cell, the same on both lists: a dim dash */
+.empty-value {
+  color: #6b7280;
+}
+
 .no-retries {
   color: #6b7280;
   font-style: italic;
@@ -2114,7 +2125,7 @@ const refreshData = async () => {
     font-size: 0.7rem;
   }
 
-  .btn-text {
+  .chart-btn-vertical .btn-text {
     font-size: 0.65rem;
   }
 
@@ -2146,7 +2157,7 @@ const refreshData = async () => {
     padding: 4px 8px;
   }
 
-  .btn-text {
+  .chart-btn-vertical .btn-text {
     font-size: 0.6rem;
   }
 
@@ -2169,9 +2180,6 @@ const refreshData = async () => {
     align-items: stretch;
   }
 
-  .table-controls {
-    justify-content: center;
-  }
 }
 
 @media (max-width: 480px) {
@@ -2187,12 +2195,18 @@ const refreshData = async () => {
     padding: 16px;
   }
 }
-/* Opens the detail panel; looks like the name it replaces */
+/* Opens the detail panel; looks like the name it replaces. The name wraps only after a dot (see nameParts), the
+   same weight on both lists. */
 .function-open {
+  overflow-wrap: normal !important;
+  word-break: normal;
   background: none;
   border: 0;
   padding: 0;
   font: inherit;
+  /* After font, which would reset them */
+  font-weight: 600;
+  color: #eeeeee;
   font-weight: 600;
   color: inherit;
   text-align: left;

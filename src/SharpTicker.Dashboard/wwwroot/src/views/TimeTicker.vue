@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { isCancel } from 'axios'
 import { onMounted, ref, provide, computed, onUnmounted, nextTick, watch } from 'vue'
 import { timeTickerService } from '@/http/services/timeTickerService'
 import type { GetTimeTickerResponse } from '@/http/services/types/timeTickerService.types'
@@ -21,12 +22,13 @@ import { useRoute, useRouter } from 'vue-router'
 import TimeTickerDetailPanel from '@/components/timetickerComponents/TimeTickerDetailPanel.vue'
 import { findPath } from '@/utilities/chainFlow'
 import TimeWindowPicker from '@/components/common/TimeWindowPicker.vue'
-import { isWindowSet, windowRange, type TimeWindow } from '@/utilities/timeWindow'
+import { isWindowSet, queryWithWindow, windowFromQuery, windowRange, type TimeWindow } from '@/utilities/timeWindow'
 import { useDisplay } from 'vuetify'
 import {
   columnsBesidePanel,
   findJob,
   jobIdFromQuery,
+  nameParts,
   PANEL_BESIDE_LIST_MIN_WIDTH,
   queryWithJob,
   queryWithStatus,
@@ -90,10 +92,16 @@ const filterSearchInput = ref<string | null>('')
 const filterSearchActive = ref('')
 // The status filter starts from the page address (?status=), so a link from the home page opens the list filtered.
 const filterStatus = ref<string | null>(statusFromQuery(useRoute().query.status))
-// The planned-time window of the list; a ready range is counted from the moment the list loads.
-const timeWindow = ref<TimeWindow>({ key: 'any' })
+// The planned-time window of the list; a ready range is counted from the moment the list loads. It also starts from
+// the address (?window=last24h), so the home page's "Needs attention" links open the same look-back.
+const timeWindow = ref<TimeWindow>(windowFromQuery(useRoute().query.window))
+const showWindowInAddress = () => {
+  const next = queryWithWindow(route.query, timeWindow.value)
+  if (next.window !== route.query.window) router.replace({ query: next })
+}
 const setWindow = async (value: TimeWindow) => {
   timeWindow.value = value
+  showWindowInAddress()
   currentPage.value = 1
   clearSelection()
   await loadPageData()
@@ -221,6 +229,8 @@ const loadPageData = async () => {
       if (kept.length !== selectedItems.value.size) selectedItems.value = new Set(kept)
     }
   } catch (error) {
+    // A newer load cancels the one still running (a live update, a quick filter change): that is not a failure.
+    if (isCancel(error)) return
     console.error('Failed to load paginated data:', error)
   }
 }
@@ -264,7 +274,7 @@ const clearFilters = async () => {
   filterSearchActive.value = ''
   filterStatus.value = null
   timeWindow.value = { key: 'any' }
-  showStatusInAddress()
+  router.replace({ query: queryWithWindow(queryWithStatus(route.query, null), timeWindow.value) })
   currentPage.value = 1
   clearSelection()
   await loadPageData()
@@ -533,19 +543,13 @@ const headersWithSelection = computed(() => {
     { title: 'Execution Time', key: 'executionTimeFormatted', sortable: true, visibility: true, cellProps: { class: 'cell-nowrap' } },
     { title: 'Executed At', key: 'executedAt', sortable: false, visibility: true, cellProps: { class: 'cell-nowrap' } },
     { title: 'Duration', key: 'durationText', sortable: false, visibility: true, align: 'end' as const, cellProps: { class: 'cell-nowrap' } },
-    { title: 'Lock Holder', key: 'lockHolder', sortable: false, visibility: true },
+    { title: 'Lock Holder', key: 'lockHolder', sortable: false, visibility: true, minWidth: '120px' },
     { title: 'Retry Status', key: 'retryIntervals', sortable: false, visibility: true },
     { title: 'Actions', key: 'actions', sortable: false, visibility: true },
   ]
   headers.unshift({
     title: '',
     key: 'selection',
-    sortable: false,
-    visibility: true,
-  })
-  headers.push({
-    title: '',
-    key: 'treeMarker',
     sortable: false,
     visibility: true,
   })
@@ -902,6 +906,8 @@ const canBeForceDeleted = ref<string[]>([])
             Time Tickers
           </h2>
           <div class="table-controls">
+            <!-- Actions on the left; the count and the refresh on the right -->
+            <div class="controls-row">
             <!-- Primary Actions Group -->
             <div class="primary-actions">
               <div class="action-group">
@@ -983,6 +989,35 @@ const canBeForceDeleted = ref<string[]>([])
               </v-btn-group>
             </div>
 
+              <div class="row-end">
+              <v-chip
+                :color="getTimeTickersPaginated.loader.value ? 'warning' : 'success'"
+                variant="tonal"
+                size="small"
+                class="status-chip"
+              >
+                <v-icon size="small" class="mr-1">
+                  {{ getTimeTickersPaginated.loader.value ? 'mdi-loading' : 'mdi-check' }}
+                </v-icon>
+                {{
+                  getTimeTickersPaginated.loader.value ? 'Loading...' : `${totalCount} total items`
+                }}
+              </v-chip>
+              <v-btn
+                icon
+                size="small"
+                variant="text"
+                color="primary"
+                @click="refreshData"
+                class="refresh-btn utility-btn"
+              >
+                <v-icon>mdi-refresh</v-icon>
+              </v-btn>
+              </div>
+            </div>
+
+            <!-- Filters on the left; the selection on the right -->
+            <div class="controls-row">
             <!-- Search and Info Group -->
             <div class="search-info-group">
               <v-text-field
@@ -1035,23 +1070,10 @@ const canBeForceDeleted = ref<string[]>([])
                 Clear
               </v-btn>
 
-              <v-chip
-                :color="getTimeTickersPaginated.loader.value ? 'warning' : 'success'"
-                variant="tonal"
-                size="small"
-                class="status-chip"
-              >
-                <v-icon size="small" class="mr-1">
-                  {{ getTimeTickersPaginated.loader.value ? 'mdi-loading' : 'mdi-check' }}
-                </v-icon>
-                {{
-                  getTimeTickersPaginated.loader.value ? 'Loading...' : `${totalCount} total items`
-                }}
-              </v-chip>
             </div>
 
             <!-- Utility Actions Group -->
-            <div class="utility-actions">
+            <div class="utility-actions row-end">
               <v-btn
                 v-if="processedTableData.length > 0"
                 size="small"
@@ -1064,16 +1086,6 @@ const canBeForceDeleted = ref<string[]>([])
                 Select All
               </v-btn>
 
-              <v-btn
-                icon
-                size="small"
-                variant="text"
-                color="primary"
-                @click="refreshData"
-                class="refresh-btn utility-btn"
-              >
-                <v-icon>mdi-refresh</v-icon>
-              </v-btn>
 
               <v-btn
                 v-if="selectedItems.size > 0"
@@ -1098,6 +1110,7 @@ const canBeForceDeleted = ref<string[]>([])
               >
                 Clear
               </v-btn>
+            </div>
             </div>
           </div>
         </div>
@@ -1196,7 +1209,7 @@ const canBeForceDeleted = ref<string[]>([])
                       :aria-expanded="openJobId === item.id"
                       @click.stop="openJob(item.id)"
                     >
-                      {{ item.function }}
+                      <template v-for="(part, i) in nameParts(item.function)" :key="i"><wbr v-if="i" />{{ part }}</template>
                     </button>
                   </div>
                 </div>
@@ -1240,7 +1253,9 @@ const canBeForceDeleted = ref<string[]>([])
               </div>
             </template>
             <template v-slot:item.RequestType="{ item }">
+              <span v-if="!item.requestType" class="empty-value">—</span>
               <v-badge
+                v-else
                 v-bind="
                   getRequestMatchType.find((y) => y!.id == item.id) ?? {
                     icon: 'mdi-cursor-default-click-outline',
@@ -1270,11 +1285,21 @@ const canBeForceDeleted = ref<string[]>([])
                   <div class="dot-carousel"></div>
                 </div>
               </div>
-              <span v-else class="text-caption" :title="item.executedAgo || undefined">{{ item.executedAt || '—' }}</span>
+              <span
+                v-else
+                class="text-caption"
+                :class="{ 'empty-value': !item.executedAt }"
+                :title="item.executedAgo || undefined"
+                >{{ item.executedAt || '—' }}</span
+              >
             </template>
 
             <template v-slot:item.durationText="{ item }">
-              <span class="text-caption">{{ hasStatus(item.status, Status.InProgress) ? '—' : item.durationText || '—' }}</span>
+              <span
+                class="text-caption"
+                :class="{ 'empty-value': hasStatus(item.status, Status.InProgress) || !item.durationText }"
+                >{{ hasStatus(item.status, Status.InProgress) ? '—' : item.durationText || '—' }}</span
+              >
             </template>
 
             <template v-slot:item.retryIntervals="{ item }">
@@ -1301,6 +1326,7 @@ const canBeForceDeleted = ref<string[]>([])
             <template v-slot:item.lockHolder="{ item }">
               <span
                 class="text-caption"
+                :class="{ 'empty-value': !item.lockHolder || item.lockHolder === '—' }"
                 :title="item.lockHolder ? `Locked At: ${formatDate(item.lockedAt, true, timeZoneStore.effectiveTimeZone)}` : undefined"
                 >{{ item.lockHolder }}</span
               >
@@ -1372,112 +1398,6 @@ const canBeForceDeleted = ref<string[]>([])
             </template>
 
             <!-- Tree Marker Column -->
-            <template v-slot:item.treeMarker="{ item }">
-              <div class="tree-marker">
-                <svg width="32" height="32" viewBox="0 0 32 32" class="tree-marker-svg">
-                  <!-- Mirror the left side tree structure on the right -->
-                  <g v-if="item.depth > 0">
-                    <!-- Vertical dashed lines for each depth level (mirrored from right) -->
-                    <line
-                      v-for="level in item.depth"
-                      :key="`v-${level}`"
-                      :x1="32 - (level - 1) * 6 - 6"
-                      :x2="32 - (level - 1) * 6 - 6"
-                      :y1="0"
-                      :y2="item.isLastChild && level === item.depth ? 16 : 32"
-                      stroke="rgba(100, 181, 246, 0.4)"
-                      stroke-width="1"
-                      stroke-dasharray="2,2"
-                    />
-                    <!-- Horizontal connector line (mirrored from right) -->
-                    <line
-                      :x1="32 - (item.depth - 1) * 6 - 6"
-                      :x2="32 - (item.depth - 1) * 6 - 18"
-                      :y1="16"
-                      :y2="16"
-                      stroke="rgba(100, 181, 246, 0.4)"
-                      stroke-width="1"
-                      stroke-dasharray="2,2"
-                    />
-                    <!-- Dotted path to parent - vertical connection upward with rounded end -->
-                    <path
-                      :d="`M ${32 - (item.depth - 1) * 6 - 6} 0 L ${32 - (item.depth - 1) * 6 - 6} -6 Q ${32 - (item.depth - 1) * 6 - 6} -8 ${32 - (item.depth - 1) * 6 - 4} -8`"
-                      stroke="rgba(100, 181, 246, 0.4)"
-                      stroke-width="1"
-                      stroke-dasharray="1,1"
-                      fill="none"
-                      stroke-linecap="round"
-                    />
-
-                    <!-- Downward tree structure for child items that have grandchildren (only when expanded) -->
-                    <g v-if="item.hasChildren && item.isExpanded">
-                      <!-- Vertical dashed line going downward -->
-                      <line
-                        :x1="32 - item.depth * 6 - 6"
-                        :x2="32 - item.depth * 6 - 6"
-                        y1="24"
-                        y2="32"
-                        stroke="rgba(100, 181, 246, 0.4)"
-                        stroke-width="1"
-                        stroke-dasharray="2,2"
-                      />
-                      <!-- Horizontal connector line (positioned lower to avoid overlap) -->
-                      <line
-                        :x1="32 - item.depth * 6 - 6"
-                        :x2="32 - item.depth * 6 - 18"
-                        y1="24"
-                        y2="24"
-                        stroke="rgba(100, 181, 246, 0.4)"
-                        stroke-width="1"
-                        stroke-dasharray="2,2"
-                      />
-                      <!-- Dotted path downward with rounded end -->
-                      <path
-                        :d="`M ${32 - item.depth * 6 - 6} 32 L ${32 - item.depth * 6 - 6} 38 Q ${32 - item.depth * 6 - 6} 40 ${32 - item.depth * 6 - 4} 40`"
-                        stroke="rgba(100, 181, 246, 0.4)"
-                        stroke-width="1"
-                        stroke-dasharray="1,1"
-                        fill="none"
-                        stroke-linecap="round"
-                      />
-                    </g>
-                  </g>
-                  <!-- For root items that have children, show downward tree structure -->
-                  <g v-else-if="item.hasChildren">
-                    <!-- Vertical dashed line going downward (positioned like depth 1) -->
-                    <line
-                      x1="26"
-                      x2="26"
-                      y1="16"
-                      y2="32"
-                      stroke="rgba(100, 181, 246, 0.4)"
-                      stroke-width="1"
-                      stroke-dasharray="2,2"
-                    />
-                    <!-- Horizontal connector line -->
-                    <line
-                      x1="26"
-                      x2="14"
-                      y1="16"
-                      y2="16"
-                      stroke="rgba(100, 181, 246, 0.4)"
-                      stroke-width="1"
-                      stroke-dasharray="2,2"
-                    />
-                    <!-- Dotted path downward with rounded end -->
-                    <path
-                      d="M 26 32 L 26 38 Q 26 40 28 40"
-                      stroke="rgba(100, 181, 246, 0.4)"
-                      stroke-width="1"
-                      stroke-dasharray="1,1"
-                      fill="none"
-                      stroke-linecap="round"
-                    />
-                  </g>
-                  <!-- No content for items without children -->
-                </svg>
-              </div>
-            </template>
           </v-data-table>
           
           <!-- Custom pagination footer -->
@@ -1791,28 +1711,6 @@ const canBeForceDeleted = ref<string[]>([])
   position: relative;
 }
 
-/* Tree Marker Column Styles */
-.tree-marker {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  width: 100%;
-  height: 32px;
-  padding-right: 4px;
-}
-
-.tree-marker-svg {
-  transition: all 0.2s ease;
-}
-
-.tree-marker:hover .tree-marker-svg line {
-  stroke: rgba(100, 181, 246, 0.6) !important;
-}
-
-.tree-marker:hover .tree-marker-svg circle {
-  fill: rgba(100, 181, 246, 0.6) !important;
-}
-
 /* Hover effects for tree rows */
 :deep(.tree-root-row):hover {
   background-color: rgba(100, 180, 246, 0.1) !important;
@@ -1883,11 +1781,22 @@ const canBeForceDeleted = ref<string[]>([])
 
 .table-controls {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 12px;
   width: 100%;
+}
+/* One row of the toolbar: its groups on the left, row-end pushed to the right */
+.controls-row {
+  display: flex;
+  align-items: center;
+  gap: 12px 20px;
+  flex-wrap: wrap;
+}
+.row-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
 
 /* Premium Action Buttons */
@@ -1980,9 +1889,7 @@ const canBeForceDeleted = ref<string[]>([])
   display: flex;
   align-items: center;
   gap: 12px;
-  flex: 1 1 520px;
   flex-wrap: wrap;
-  justify-content: center;
 }
 
 .status-chip {
@@ -2561,6 +2468,11 @@ const canBeForceDeleted = ref<string[]>([])
   border-radius: 4px;
 }
 
+/* An empty cell, the same on both lists: a dim dash */
+.empty-value {
+  color: #6b7280;
+}
+
 .no-retries {
   content: '—';
   color: #6b7280;
@@ -2670,8 +2582,13 @@ const canBeForceDeleted = ref<string[]>([])
     align-items: stretch;
   }
 
-  .table-controls {
-    justify-content: center;
+  /* On a phone each filter takes the whole width */
+  .search-info-group > * {
+    flex: 1 1 100%;
+  }
+  .search-info-group :deep(.window-select),
+  .search-info-group .v-input {
+    width: 100% !important;
   }
 }
 
@@ -2844,7 +2761,7 @@ const canBeForceDeleted = ref<string[]>([])
     padding: 4px 8px;
   }
 
-  .btn-text {
+  .chart-btn-vertical .btn-text {
     font-size: 0.6rem;
   }
 
@@ -2853,12 +2770,18 @@ const canBeForceDeleted = ref<string[]>([])
   }
 }
 
-/* Opens the detail panel; looks like the name it replaces */
+/* Opens the detail panel; looks like the name it replaces. The name wraps only after a dot (see nameParts), the
+   same weight on both lists. */
 .function-open {
+  overflow-wrap: normal !important;
+  word-break: normal;
   background: none;
   border: 0;
   padding: 0;
   font: inherit;
+  /* After font, which would reset them */
+  font-weight: 600;
+  color: #eeeeee;
   text-align: left;
   cursor: pointer;
 }

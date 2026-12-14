@@ -20,8 +20,14 @@ export const TIMELINE_JOBS = 200
 export const TIMELINE_CRONS = 20
 export const TIMELINE_RUNS_PER_CRON = 50
 
-const timeTickers = async (pageSize: number, status?: string) => {
-  const page = await get<Page<RawJob>>('time-tickers/paginated', { pageNumber: 1, pageSize, ...(status ? { status } : {}) })
+/** The latest time tickers; from, when given (UTC ISO), keeps only those planned from then on. */
+const timeTickers = async (pageSize: number, status?: string, from?: string) => {
+  const page = await get<Page<RawJob>>('time-tickers/paginated', {
+    pageNumber: 1,
+    pageSize,
+    ...(status ? { status } : {}),
+    ...(from ? { from } : {}),
+  })
   return { total: page?.totalCount ?? 0, items: page?.items ?? [] }
 }
 

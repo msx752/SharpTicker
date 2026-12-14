@@ -50,7 +50,7 @@ const getTimeTickers = () => {
                 else
                     item.retryIntervals = (item.retryIntervals as string[]).map((x: any) => formatTime(x as number, false));
 
-                item.lockHolder = item.lockHolder ?? '-';
+                item.lockHolder = item.lockHolder ?? '—';
 
                 // Process children recursively
                 if (item.children && Array.isArray(item.children)) {
@@ -122,7 +122,7 @@ const getTimeTickersPaginated = () => {
                         else
                             item.retryIntervals = (item.retryIntervals as string[]).map((x: any) => formatTime(x as number, false));
                         
-                        item.lockHolder = item.lockHolder ?? '-';
+                        item.lockHolder = item.lockHolder ?? '—';
                         
                         if (item.children && Array.isArray(item.children)) {
                             item.children = item.children.map(child => processItem(child));

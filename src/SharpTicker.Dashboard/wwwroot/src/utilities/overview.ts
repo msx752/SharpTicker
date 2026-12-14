@@ -107,11 +107,11 @@ export interface AttentionData {
   now: number
   hostError?: string | null
   allWorkersBusy?: boolean
-  /** The latest failed time tickers (top level, with their chain jobs), and how many there are in all. */
+  /** The latest failed time tickers planned in the last ATTENTION_HOURS (top level, with their chain jobs), and how many there are. */
   failed?: { total: number; items: RawJob[] } | null
   /** The running time tickers. */
   running?: RawJob[] | null
-  /** Crons whose latest run ended Failed, with that run when it was read. */
+  /** Crons whose latest run ended Failed, with that run when it was read; only a run in the last ATTENTION_HOURS counts. */
   failedCrons?: { cron: RawCron; summary: CronSummary; occurrence?: RawOccurrence | null }[] | null
   lockHolders?: LockHolderEntry[] | null
 }
@@ -119,6 +119,10 @@ export interface AttentionData {
 export const FAILED_ROWS = 3
 /** The most rows one kind of problem gets before the rest is counted in one row. */
 export const KIND_ROWS = 3
+/** "Needs attention" looks back this far for failures: an old failure is history, not something to act on now. */
+export const ATTENTION_HOURS = 24
+/** The Time Tickers list over the same look-back, so its count matches the card. */
+const ATTENTION_LIST = '&window=last24h'
 /** A run longer than this is called out as long-running. */
 export const LONG_RUN_MS = 10 * 60_000
 
@@ -138,7 +142,10 @@ function attentionGroups(d: AttentionData) {
     skipped: failed
       .map((parent) => ({ parent, jobs: (parent.children ?? []).filter((c) => statusName(c.status) === 'Skipped') }))
       .filter((x) => x.jobs.length > 0),
-    crons: d.failedCrons ?? [],
+    crons: (d.failedCrons ?? []).filter(({ summary }) => {
+      const last = toMs(summary.lastRun)
+      return last !== null && d.now - last <= ATTENTION_HOURS * 3_600_000
+    }),
     // LockedAt is renewed while a job runs (the in-progress lease), so the planned time is the start that is known.
     long: (d.running ?? []).filter((job) => {
       const planned = toMs(job.executionTime)
@@ -198,7 +205,7 @@ export function attentionRows(d: AttentionData): AttentionRow[] {
       severity: 'error',
       what: `${plural(moreFailed, 'more time ticker', 'more time tickers')} failed`,
       detail: 'Latest first in the list.',
-      action: { text: 'Show failed time tickers', to: '/time-tickers?status=Failed' },
+      action: { text: 'Show failed time tickers', to: `/time-tickers?status=Failed${ATTENTION_LIST}` },
     })
   }
 
@@ -242,7 +249,7 @@ export function attentionRows(d: AttentionData): AttentionRow[] {
       severity: 'warning',
       what: `${plural(more, 'more failed job', 'more failed jobs')} left chain jobs skipped`,
       detail: 'Their chains show which steps did not run.',
-      action: { text: 'Show skipped jobs', to: '/time-tickers?status=Skipped' },
+      action: { text: 'Show skipped jobs', to: `/time-tickers?status=Skipped${ATTENTION_LIST}` },
     })
   }
 

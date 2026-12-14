@@ -42,6 +42,34 @@ export function windowRange(window: TimeWindow, now: number = Date.now()): { fro
   return {}
 }
 
+/** The ready range a page address names (?window=last24h); a custom range or an unknown value is no window. */
+export function windowFromQuery(value: unknown): TimeWindow {
+  const key = typeof value === 'string' ? value : ''
+  return key !== 'custom' && key !== 'any' && TIME_WINDOWS.some((w) => w.key === key) ? { key: key as TimeWindowKey } : { key: 'any' }
+}
+
+/** The page address with the window set, or removed when it is none or custom (a custom range is not kept); the other values are kept. */
+export function queryWithWindow<Q extends Record<string, unknown>>(query: Q, window: TimeWindow): Q {
+  const next: Record<string, unknown> = { ...query }
+  if (window.key !== 'any' && window.key !== 'custom') next.window = window.key
+  else delete next.window
+  return next as Q
+}
+
+/** A datetime-local value as "dd/MM HH:mm", the short form the picker shows. */
+function shortTime(value: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value)
+  return m ? `${m[3]}/${m[2]} ${m[4]}:${m[5]}` : value
+}
+
+/** A custom window in a few words for the picker: "14/12 09:30 – 14/12 18:00", "From 14/12 09:30", "Until …". */
+export function shortWindowText(window: TimeWindow): string {
+  if (window.from && window.to) return `${shortTime(window.from)} – ${shortTime(window.to)}`
+  if (window.from) return `From ${shortTime(window.from)}`
+  if (window.to) return `Until ${shortTime(window.to)}`
+  return 'Custom range'
+}
+
 /** Whether the window narrows the list at all. */
 export function isWindowSet(window: TimeWindow): boolean {
   const range = windowRange(window)

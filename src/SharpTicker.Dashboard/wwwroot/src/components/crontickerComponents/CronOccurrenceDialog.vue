@@ -199,14 +199,15 @@ const syncGroup = async (id: string | undefined) => {
 
 watch(
   () => [props.isOpen, props.dialogProps.id] as const,
-  async ([isOpen, id], [, previousId]) => {
+  async ([isOpen, id], [wasOpen, previousId]) => {
     if (isOpen && id != undefined) {
-      if (id !== previousId) {
-        currentPage.value = 1 // Reset to first page when id changes
+      // Every opening starts from the full list: a filter left from the last time would hide runs without a word.
+      if (!wasOpen || id !== previousId) {
+        currentPage.value = 1
         filterStatus.value = null
         timeWindow.value = { key: 'any' }
-        hasLoaded.value = false
       }
+      if (id !== previousId) hasLoaded.value = false
       await syncGroup(id)
       await loadPageData()
     } else {

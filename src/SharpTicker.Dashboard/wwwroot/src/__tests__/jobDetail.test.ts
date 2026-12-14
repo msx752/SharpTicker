@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   attemptText,
+  nameParts,
   columnsBesidePanel,
   exceptionParts,
   findJob,
@@ -130,5 +131,15 @@ describe('statusFromQuery and queryWithStatus', () => {
     expect(queryWithStatus(query, 'Done')).toEqual({ id: 'a', status: 'Done' })
     expect(queryWithStatus(query, null)).toEqual({ id: 'a' })
     expect(query).toEqual({ id: 'a', status: 'Failed' })
+  })
+})
+
+describe('nameParts', () => {
+  it('cuts a name after each dot and keeps every character', () => {
+    expect(nameParts('Billing.SendInvoice')).toEqual(['Billing.', 'SendInvoice'])
+    expect(nameParts('A.B.C')).toEqual(['A.', 'B.', 'C'])
+    expect(nameParts('Plain')).toEqual(['Plain'])
+    expect(nameParts('Ends.')).toEqual(['Ends.'])
+    expect(nameParts(null)).toEqual([])
   })
 })

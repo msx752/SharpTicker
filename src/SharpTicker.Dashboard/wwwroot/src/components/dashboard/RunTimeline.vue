@@ -146,7 +146,7 @@ const onMark = (m: Mark) => {
   gap: 6px 16px;
   font-size: 0.8rem;
   color: #bdbdbd;
-  margin-bottom: 10px;
+  margin-bottom: 22px;
 }
 .legend-item {
   display: inline-flex;
@@ -190,9 +190,11 @@ const onMark = (m: Mark) => {
   border-left: 2px solid #e0e0e0;
 }
 .now-line span {
+  /* Above the rail, so it never sits on a mark of the top lane */
   position: absolute;
-  top: 2px;
-  left: 4px;
+  top: -18px;
+  left: 0;
+  transform: translateX(-50%);
   font-size: 0.7rem;
   font-weight: 700;
   color: #e0e0e0;
@@ -249,6 +251,15 @@ const onMark = (m: Mark) => {
 }
 .axis span:last-child {
   transform: translateX(-100%);
+}
+/* A narrow screen has room for the start, now and the end only */
+@media (max-width: 700px) {
+  .axis span:nth-child(2),
+  .axis span:nth-child(3),
+  .axis span:nth-child(5),
+  .axis span:nth-child(6) {
+    display: none;
+  }
 }
 .picked {
   margin-top: 10px;

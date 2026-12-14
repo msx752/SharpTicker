@@ -27,6 +27,7 @@ import {
   attentionSummary,
   splitNodes,
   ATTENTION_VISIBLE,
+  ATTENTION_HOURS,
   type AttentionData,
 } from '@/utilities/overview'
 import RunTimeline from '@/components/dashboard/RunTimeline.vue'
@@ -55,7 +56,9 @@ const loadOverview = async () => {
   overviewLoading.value = true
   now.value = Date.now()
   await loadSection(async () => {
-    failedJobs.value = await overviewService.timeTickers(5, 'Failed')
+    // Only the failures of the last ATTENTION_HOURS: older ones are in the Time Tickers list.
+    const since = new Date(now.value - ATTENTION_HOURS * 3_600_000).toISOString()
+    failedJobs.value = await overviewService.timeTickers(5, 'Failed', since)
   })
   await loadSection(async () => {
     runningJobs.value = (await overviewService.timeTickers(TIMELINE_JOBS, 'InProgress')).items
@@ -393,6 +396,7 @@ const getVisiblePageNumbers = () => {
               {{ attention.length ? 'mdi-alert-circle' : 'mdi-check-circle' }}
             </v-icon>
             Needs attention
+            <span class="card-title-note">last {{ rangeText(ATTENTION_HOURS) }}</span>
           </h2>
           <p v-if="attentionCounts.length" class="card-subtitle attention-summary">{{ attentionCounts.join(' · ') }}</p>
         </div>
@@ -420,9 +424,9 @@ const getVisiblePageNumbers = () => {
           <v-icon size="18">{{ attentionExpanded ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
           {{ attentionExpanded ? 'Show less' : `Show ${attentionHidden} more` }}
         </button>
-        <p v-else class="attention-none">
-          Nothing needs you now: no failed time ticker, no cron whose last run failed, no long run and no scheduler
-          error.
+        <p v-if="!overviewLoading && attention.length === 0" class="attention-none">
+          Nothing needs you now: in the last {{ rangeText(ATTENTION_HOURS) }} no time ticker failed and no cron's last
+          run failed; no run is taking long and the scheduler reports no error.
         </p>
       </section>
 
@@ -1317,6 +1321,12 @@ const getVisiblePageNumbers = () => {
 .attention-action:hover,
 .attention-action:focus-visible {
   color: #90caf9;
+}
+.card-title-note {
+  margin-left: 8px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: #9e9e9e;
 }
 .attention-summary {
   color: #ef9a9a;

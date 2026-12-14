@@ -99,3 +99,11 @@ export function queryWithStatus<Q extends Record<string, unknown>>(query: Q, sta
   else delete next.status
   return next as Q
 }
+
+/**
+ * A function name cut after each dot ("Billing." "SendInvoice"), so a list can let it wrap between its parts
+ * (with <wbr>) and never inside a word.
+ */
+export function nameParts(name: string | null | undefined): string[] {
+  return (name ?? '').split(/(?<=\.)/).filter((part) => part !== '')
+}

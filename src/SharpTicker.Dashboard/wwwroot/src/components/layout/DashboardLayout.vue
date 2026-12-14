@@ -405,6 +405,8 @@ const handleForceUIUpdate = () => {
                 variant="text"
                 class="nav-link"
                 :prepend-icon="link.icon"
+                :aria-label="link.text"
+                :title="link.text"
               ></v-btn>
             </div>
 
@@ -1112,6 +1114,48 @@ const handleForceUIUpdate = () => {
 
   .main-footer {
     padding: 20px 0 !important;
+  }
+}
+
+/* Phones and narrow tablets: the app bar has a fixed height, so it stays one row. The logo stays, the name goes,
+   and the links show their icon (their name is the button's label and tooltip). */
+@media (max-width: 768px) {
+  .main-header .header-content {
+    height: 64px;
+    min-height: 0;
+    padding: 0;
+    flex-direction: row;
+  }
+  .main-header .header-left {
+    flex-direction: row;
+    gap: 8px;
+  }
+  .main-header .header-right {
+    flex-direction: row;
+    gap: 4px;
+  }
+  .main-header .navigation-links {
+    flex-wrap: nowrap;
+  }
+  .main-header .auth-container {
+    width: auto;
+    padding-top: 0;
+    border-top: none;
+  }
+}
+@media (max-width: 600px) {
+  .main-header .app-title-container {
+    display: none;
+  }
+  .main-header .nav-link {
+    padding: 8px !important;
+    min-width: 0 !important;
+  }
+  .main-header .nav-link :deep(.v-btn__content) {
+    display: none;
+  }
+  .main-header .nav-link :deep(.v-btn__prepend) {
+    margin: 0;
   }
 }
 </style>

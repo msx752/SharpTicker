@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isWindowSet, localToIso, windowRange, windowText } from '@/utilities/timeWindow'
+import { isWindowSet, localToIso, queryWithWindow, shortWindowText, windowFromQuery, windowRange, windowText } from '@/utilities/timeWindow'
 
 const now = Date.parse('2026-12-14T12:00:00Z')
 
@@ -42,5 +42,30 @@ describe('helpers', () => {
     expect(windowText({ key: 'last24h' })).toBe('in the last 24 hours')
     expect(windowText({ key: 'any' })).toBe('')
     expect(windowText({ key: 'custom', from: '2026-12-14T09:30', to: '2026-12-14T10:00' })).toBe('between 2026-12-14 09:30 and 2026-12-14 10:00')
+  })
+})
+
+describe('the window in the page address', () => {
+  it('reads a ready range and ignores anything else', () => {
+    expect(windowFromQuery('last24h')).toEqual({ key: 'last24h' })
+    expect(windowFromQuery('custom')).toEqual({ key: 'any' })
+    expect(windowFromQuery('yesterday')).toEqual({ key: 'any' })
+    expect(windowFromQuery(['last24h'])).toEqual({ key: 'any' })
+    expect(windowFromQuery(undefined)).toEqual({ key: 'any' })
+  })
+
+  it('writes a ready range and removes any time or a custom range, keeping the other values', () => {
+    expect(queryWithWindow({ status: 'Failed' }, { key: 'last7d' })).toEqual({ status: 'Failed', window: 'last7d' })
+    expect(queryWithWindow({ status: 'Failed', window: 'last7d' }, { key: 'any' })).toEqual({ status: 'Failed' })
+    expect(queryWithWindow({ window: 'last7d' }, { key: 'custom', from: '2026-12-14T09:30' })).toEqual({})
+  })
+})
+
+describe('shortWindowText', () => {
+  it('shows a custom window briefly', () => {
+    expect(shortWindowText({ key: 'custom', from: '2026-12-14T09:30', to: '2026-12-14T18:00' })).toBe('14/12 09:30 – 14/12 18:00')
+    expect(shortWindowText({ key: 'custom', from: '2026-12-14T09:30' })).toBe('From 14/12 09:30')
+    expect(shortWindowText({ key: 'custom', to: '2026-12-14T18:00' })).toBe('Until 14/12 18:00')
+    expect(shortWindowText({ key: 'custom' })).toBe('Custom range')
   })
 })

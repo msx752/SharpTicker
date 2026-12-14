@@ -15,6 +15,7 @@ import {
   attentionSummary,
   splitNodes,
   KIND_ROWS,
+  ATTENTION_HOURS,
 } from '@/utilities/overview'
 
 const now = Date.parse('2026-12-14T12:00:00Z')
@@ -193,6 +194,26 @@ describe('a long attention list', () => {
       }),
     ).toEqual(['12 failed time tickers', '5 failed crons', '1 node without heartbeat', 'all workers busy'])
     expect(attentionSummary({ now })).toEqual([])
+  })
+})
+
+describe('the attention look-back', () => {
+  const failedCron = (id: string, minutesAgo: number | null) => ({
+    cron: { id, function: `Cron.${id}` },
+    summary: { id, lastRun: minutesAgo === null ? null : iso(-minutesAgo), nextRun: iso(1), lastStatus: 5, lastOccurrenceId: null },
+  })
+
+  it('keeps a cron whose failed last run is inside the look-back and drops an older one', () => {
+    const edge = ATTENTION_HOURS * 60
+    const rows = attentionRows({ now, failedCrons: [failedCron('new', 30), failedCron('edge', edge), failedCron('old', edge + 1), failedCron('never', null)] })
+    expect(rows.map((r) => r.key)).toEqual(['cron-new', 'cron-edge'])
+    expect(attentionSummary({ now, failedCrons: [failedCron('old', edge + 1)] })).toEqual([])
+  })
+
+  it('links the "more" rows to the list over the same look-back', () => {
+    const failed = Array.from({ length: 5 }, (_, i) => job({ id: `f${i}`, status: 5 }))
+    const more = attentionRows({ now, failed: { total: 9, items: failed } }).find((r) => r.key === 'failed-more')!
+    expect(more.action!.to).toBe('/time-tickers?status=Failed&window=last24h')
   })
 })
 

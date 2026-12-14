@@ -94,6 +94,8 @@ const handlePageSizeChange = (value: number) => {
 <style scoped>
 .pagination-footer {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   justify-content: space-between;
   align-items: center;
   padding: 12px 16px;
@@ -106,8 +108,14 @@ const handlePageSizeChange = (value: number) => {
   align-items: center;
   gap: 12px;
 }
+.pagination-info .text-caption {
+  white-space: nowrap;
+}
 
 .page-size-select {
+  /* Keeps room for the number: on a narrow screen it was squeezed to the arrow alone */
+  flex: 0 0 auto;
+  width: 88px;
   max-width: 100px;
 }
 
