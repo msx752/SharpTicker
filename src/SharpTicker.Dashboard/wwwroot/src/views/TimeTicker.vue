@@ -17,6 +17,10 @@ import PaginationFooter from '@/components/PaginationFooter.vue'
 import RowActionsMenu from '@/components/common/RowActionsMenu.vue'
 import { timeTickerMenuActions } from '@/utilities/rowActions'
 import { useAlert } from '@/composables/useAlert'
+import { useRoute, useRouter } from 'vue-router'
+import TimeTickerDetailPanel from '@/components/timetickerComponents/TimeTickerDetailPanel.vue'
+import { useDisplay } from 'vuetify'
+import { columnsBesidePanel, findJob, jobIdFromQuery, PANEL_BESIDE_LIST_MIN_WIDTH, queryWithJob } from '@/utilities/jobDetail'
 import VChart, { THEME_KEY } from 'vue-echarts'
 import { runInitialLoad } from '@/utilities/initialLoad'
 import { countFailedBelow, isPartiallyDone } from '@/utilities/partialOutcome'
@@ -516,7 +520,7 @@ const headersWithSelection = computed(() => {
     sortable: false,
     visibility: true,
   })
-  return headers
+  return columnsBesidePanel(headers, panelBesideList.value)
 })
 
 const toggleItemSelection = (itemId: string) => {
@@ -627,6 +631,7 @@ const getRowProps = (item: any) => {
 
   classes.push('tree-leaf-row')
   classes.push('tree-root-row')
+  if (item.id === openJobId.value) classes.push('row-open')
 
   return {
     class: classes.join(' '),
@@ -805,7 +810,50 @@ const onRowAction = (key: string, item: GetTimeTickerResponse) => {
 
 const onSubmitConfirmDialog = async () => {
   confirmDialog.close()
-  await deleteTimeTicker.requestAsync(confirmDialog.propData?.id!)
+  const id = confirmDialog.propData?.id
+  if (!id) return
+  await deleteTimeTicker.requestAsync(id)
+  // The deleted job is gone: its panel closes instead of saying it is not in the list.
+  if (openJobId.value === id) closeJob()
+}
+
+// The detail panel shows the job whose id is in the page address (?id=), so the back button closes it and the address
+// can be shared. The job is read from the rows on screen, so live updates of the list update the panel too.
+const route = useRoute()
+const router = useRouter()
+const openJobId = computed(() => jobIdFromQuery(route.query.id))
+const openFound = computed(() => findJob(getTimeTickersPaginated.response.value?.items, openJobId.value))
+const { width: windowWidth } = useDisplay()
+const panelBesideList = computed(() => openJobId.value !== null && windowWidth.value >= PANEL_BESIDE_LIST_MIN_WIDTH)
+
+const openJob = (id: string) => {
+  const query = queryWithJob(route.query, id)
+  // Opening from the list adds a history entry (Back closes the panel); moving inside the panel replaces it.
+  if (openJobId.value) router.replace({ query })
+  else router.push({ query })
+}
+const closeJob = () => {
+  if (openJobId.value) router.replace({ query: queryWithJob(route.query, null) })
+}
+
+// A click anywhere on a row opens its details, except on the controls the row already has.
+const onRowClick = (event: Event, row: { item: GetTimeTickerResponse }) => {
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button, a, input, .v-selection-control, .v-chip, .blue-underline, .action-buttons-container')) return
+  openJob(row.item.id)
+}
+
+const statusLabel = (item: GetTimeTickerResponse) =>
+  isPartiallyDone(item) ? 'PartiallyDone' : typeof item.status === 'number' ? Status[item.status] : item.status
+
+const panelEdit = (duplicate: boolean) => {
+  const job = openFound.value?.job
+  if (!job) return
+  crudTimeTickerDialog.open({
+    ...job,
+    executionTime: job.executionTime,
+    isFromDuplicate: duplicate,
+  } as Parameters<typeof crudTimeTickerDialog.open>[0])
 }
 
 const canBeForceDeleted = ref<string[]>([])
@@ -1093,6 +1141,7 @@ const canBeForceDeleted = ref<string[]>([])
             class="enhanced-table dense-table"
             hide-default-footer
             :item-height="32"
+            @click:row="onRowClick"
           >
             <!-- Selection Column -->
             <template v-slot:item.selection="{ item }">
@@ -1166,9 +1215,16 @@ const canBeForceDeleted = ref<string[]>([])
 
                   <!-- Function Name with improved typography -->
                   <div class="function-content">
-                    <span class="function-name">
+                    <button
+                      type="button"
+                      class="function-name function-open"
+                      :data-job-id="item.id"
+                      :aria-label="`Show the details of ${item.function}`"
+                      :aria-expanded="openJobId === item.id"
+                      @click.stop="openJob(item.id)"
+                    >
                       {{ item.function }}
-                    </span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1500,6 +1556,29 @@ const canBeForceDeleted = ref<string[]>([])
 
     <!-- Chain Jobs Modal -->
     <ChainJobsModal v-model="chainJobsModal.isOpen" @created="onChainJobsCreated" />
+
+    <!-- Details of the job in the page address (?id=) -->
+    <TimeTickerDetailPanel
+      :open="openJobId !== null"
+      :job-id="openJobId"
+      :job="openFound?.job ?? null"
+      :parent="openFound?.parent ?? null"
+      :time-zone="timeZoneStore.effectiveTimeZone"
+      :status-color="chipColor"
+      :status-label="statusLabel"
+      :can-edit="!!openFound && (hasStatus(openFound.job.status, Status.Queued) || hasStatus(openFound.job.status, Status.Idle))"
+      :is-running="!!openFound && hasStatus(openFound.job.status, Status.InProgress)"
+      :running-again="!!openFound && runningAgain.has(openFound.job.id)"
+      :can-force-delete="!!openFound && canBeForceDeleted.includes(openFound.job.id)"
+      @close="closeJob"
+      @open-job="openJob"
+      @edit="panelEdit(false)"
+      @duplicate="panelEdit(true)"
+      @run-again="openFound && runAgain(openFound.job)"
+      @cancel="openFound && requestCancel(openFound.job.id)"
+      @delete="openFound && confirmDialog.open({ id: openFound.job.id })"
+      @push-match-type="(m: number) => openFound && requestMatchType.set(openFound.job.id, m)"
+    />
   </div>
 </template>
 
@@ -2721,5 +2800,34 @@ const canBeForceDeleted = ref<string[]>([])
   .chart-wrapper {
     height: 320px;
   }
+}
+
+/* Opens the detail panel; looks like the name it replaces */
+.function-open {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.function-open:hover {
+  color: #64b5f6;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.function-open:focus-visible {
+  outline: 2px solid #64b5f6;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+:deep(tr.row-open > td) {
+  background: rgba(100, 181, 246, 0.08) !important;
+}
+:deep(tr.row-open > td:first-child) {
+  box-shadow: inset 3px 0 0 #64b5f6;
+}
+:deep(tbody tr) {
+  cursor: pointer;
 }
 </style>
