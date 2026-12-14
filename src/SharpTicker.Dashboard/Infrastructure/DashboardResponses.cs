@@ -86,6 +86,10 @@ internal class NextTickerResponse
 internal class HostStatusResponse
 {
     public bool IsRunning { get; set; }
+
+    // The live workers of the task scheduler now. The hub sends the number only when it changes, so a page that opens
+    // later reads it here.
+    public int ActiveThreads { get; set; }
 }
 
 internal class TupleResponse<T1, T2>
