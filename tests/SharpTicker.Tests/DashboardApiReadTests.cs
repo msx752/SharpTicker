@@ -2,9 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using SharpTicker.Utilities.Entities;
 using SharpTicker.Utilities.Enums;
+using SharpTicker.Utilities.Interfaces;
 using Xunit;
 
 namespace SharpTicker.Tests;
@@ -45,6 +48,37 @@ public abstract class DashboardApiReadTests<TFixture> : IClassFixture<TFixture> 
         var status = await _api.GetAsync("/ticker-host/status");
 
         Assert.False(status.GetProperty("isRunning").GetBoolean());
+    }
+
+    // The hub sends the number of live workers only when it changes, so a page opened later reads it here.
+    [Fact]
+    public async Task HostStatus_CountsTheLiveWorkersOfTheTaskScheduler()
+    {
+        var taskScheduler = _api.Services.GetRequiredService<ISharpTickerTaskScheduler>();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+
+        // Blocks its worker, so the worker stays counted while the endpoint is asked.
+        await taskScheduler.QueueAsync(_ =>
+        {
+            started.SetResult();
+            release.Wait(TimeSpan.FromSeconds(30));
+            return Task.CompletedTask;
+        }, TickerTaskPriority.Normal);
+
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            var status = await _api.GetAsync("/ticker-host/status");
+
+            Assert.True(status.TryGetProperty("activeThreads", out var activeThreads), status.ToString());
+            Assert.True(activeThreads.GetInt32() >= 1, status.ToString());
+        }
+        finally
+        {
+            release.Set();
+        }
     }
 
     [Fact]

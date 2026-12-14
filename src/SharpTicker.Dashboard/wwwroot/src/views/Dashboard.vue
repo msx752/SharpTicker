@@ -18,11 +18,14 @@ const getOptions = tickerService.getOptions()
 const getMachineJobs = tickerService.getMachineJobs()
 const getJobStatusesPastWeek = tickerService.getJobStatusesPastWeek()
 const getJobStatusesOverall = tickerService.getJobStatusesOverall()
+const getTickerHostStatus = tickerService.getTickerHostStatus()
 const functionNamesStore = useFunctionNameStore()
 const dashboardStore = useDashboardStore()
 const timeZoneStore = useTimeZoneStore()
 
-const activeThreads = ref(0)
+// The hub sends the number as text. The value read on load is kept as text too, so the High Thread Usage check
+// behaves as it does with the hub's value.
+const activeThreads = ref<number | string>(0)
 
 // Each section loads on its own: a request that fails (its error is shown by the HTTP layer) must not leave the
 // sections after it, and the live updates registered below, without data.
@@ -96,7 +99,15 @@ onMounted(async () => {
     }),
   )
 
-  TickerNotificationHub.onReceiveThreadsActive((threads: number) => {
+  // The hub sends the number only when it changes, so the page reads it once. Read last, just before the live updates
+  // below take over.
+  await loadSection(async () => {
+    await getTickerHostStatus.requestAsync()
+    const threads = getTickerHostStatus.response.value?.activeThreads
+    if (threads !== undefined) activeThreads.value = String(threads)
+  })
+
+  TickerNotificationHub.onReceiveThreadsActive((threads: string) => {
     activeThreads.value = threads
   })
 
