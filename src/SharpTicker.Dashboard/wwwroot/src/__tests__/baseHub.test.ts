@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // A stand-in for the SignalR connection. It records what BaseHub asks of it and lets the test play the
 // part of the library: report the connection state and run the reconnect callback.
@@ -11,12 +11,15 @@ const fake = vi.hoisted(() => {
     on: vi.fn(),
     onreconnected: vi.fn(),
   }
-  return { connection }
+  // The URL each connection was built with: it carries the credentials (access_token), as WebSockets send no headers.
+  const urls: string[] = []
+  return { connection, urls }
 })
 
 vi.mock('@microsoft/signalr', () => {
   class HubConnectionBuilder {
-    withUrl() {
+    withUrl(url: string) {
+      fake.urls.push(url)
       return this
     }
     withAutomaticReconnect() {
@@ -121,5 +124,45 @@ describe('BaseHub group membership', () => {
     release()
     await joining
     expect(joined).toBe(true)
+  })
+})
+
+// The server reads the credentials of the hub from the access_token query parameter (AuthService) and drops a
+// connection that brings none. The mode is the one the server sends (window.SharpTickerConfig.auth.mode); the
+// credentials are the ones the sign-in stored.
+describe('BaseHub credentials', () => {
+  const signedIn = (mode: string, stored: Record<string, string>) => {
+    vi.stubGlobal('window', { SharpTickerConfig: { auth: { mode } } })
+    vi.stubGlobal('localStorage', { getItem: (key: string) => stored[key] ?? null })
+  }
+
+  const lastUrl = () => fake.urls[fake.urls.length - 1]
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('sends the API key in API key mode', () => {
+    signedIn('apikey', { sharpticker_api_key: 'short1' })
+
+    new BaseHub()
+
+    expect(lastUrl()).toBe(`/ticker-notification-hub?access_token=${encodeURIComponent('Bearer:short1')}`)
+  })
+
+  it('sends the Basic credentials in Basic mode', () => {
+    signedIn('basic', { sharpticker_basic_auth: 'dXNlcjpwYXNz' })
+
+    new BaseHub()
+
+    expect(lastUrl()).toBe(`/ticker-notification-hub?access_token=${encodeURIComponent('dXNlcjpwYXNz')}`)
+  })
+
+  it('sends nothing when no key is stored', () => {
+    signedIn('apikey', {})
+
+    new BaseHub()
+
+    expect(lastUrl()).toBe('/ticker-notification-hub')
   })
 })

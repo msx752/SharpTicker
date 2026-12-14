@@ -33,12 +33,14 @@ class BaseHub {
                 // Check window config to determine auth mode
                 const config = window.SharpTickerConfig;
                 
-                if (config?.auth?.mode === 'bearer') {
-                    const bearerToken = localStorage.getItem('sharpticker_bearer_token');
-                    if (bearerToken) {
+                // The server sends the API key mode as 'apikey' (AuthMode.ApiKey), and the sign-in keeps the key under
+                // 'sharpticker_api_key' (services/auth.ts). The key goes to the hub as a Bearer token.
+                if (config?.auth?.mode === 'apikey') {
+                    const apiKey = localStorage.getItem('sharpticker_api_key');
+                    if (apiKey) {
                         return {
                             type: 'Bearer',
-                            token: bearerToken
+                            token: apiKey
                         };
                     }
                 }
