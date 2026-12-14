@@ -35,6 +35,28 @@ A chain child that waits for such a job follows its run condition on a `Cancelle
 
 <!-- Add the next version here, above the newest one, in the same shape: what changed, then the steps. -->
 
+## 1.8.1
+
+[Release notes](https://github.com/msx752/SharpTicker/releases/tag/v1.8.1)
+
+Dashboard fixes. The jobs, the stores and the public API are those of 1.8.0.
+
+- Sign-in: the sign-in page takes an API key or a user name of any length, as the server does ([#302](https://github.com/msx752/SharpTicker/pull/302)). Up to 1.8.0 a key shorter than 10 characters or a user name shorter than 3 could not be entered.
+- API key mode:
+  - the live updates now connect ([#311](https://github.com/msx752/SharpTicker/pull/311)). Up to 1.8.0 the page kept showing "WebSocket Disconnected" and a job added elsewhere did not appear until a reload. In Basic mode too, the live updates now start after a sign-in on the page, without a reload;
+  - the header offers to sign in again when a request is refused ([#305](https://github.com/msx752/SharpTicker/pull/305)).
+- Time Tickers: the selection is cleared when other rows are shown, and Delete Selected asks first and says how many jobs it deletes ([#303](https://github.com/msx752/SharpTicker/pull/303)). Up to 1.8.0 rows selected on one page could be deleted from another page with one click.
+- Chain builder:
+  - the times are read in the scheduler's time zone, as in the Add dialog ([#304](https://github.com/msx752/SharpTicker/pull/304)). Up to 1.8.0 a browser in another time zone than the scheduler scheduled the chain at a shifted time;
+  - the review step names each child's run condition ([#308](https://github.com/msx752/SharpTicker/pull/308)).
+- Home page:
+  - a lost connection shows at once, and the page reconnects when the server is back ([#306](https://github.com/msx752/SharpTicker/pull/306));
+  - each section loads on its own, so one failed request no longer leaves the sections after it empty ([#309](https://github.com/msx752/SharpTicker/pull/309));
+  - Lock holders says when no node has locked a job yet, instead of loading without end ([#307](https://github.com/msx752/SharpTicker/pull/307));
+  - Active Threads shows the running workers when the page opens ([#312](https://github.com/msx752/SharpTicker/pull/312)). For this, the answer of `GET ticker-host/status` gains an `activeThreads` field; its other fields are unchanged.
+
+**Steps:** none.
+
 ## 1.8.0
 
 [Release notes](https://github.com/msx752/SharpTicker/releases/tag/v1.8.0)
