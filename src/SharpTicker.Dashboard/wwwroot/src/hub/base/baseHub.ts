@@ -81,20 +81,21 @@ class BaseHub {
         const useWebSocketsOnly = true; // Set to false if you want to allow fallback transports
         
         if (useWebSocketsOnly) {
-            // WebSocket transport - use access_token query parameter for auth
+            // WebSocket transport - use access_token query parameter for auth. The credentials are read each time the
+            // connection starts, not once when the page loads: a sign-in on the page (the sign-in page, or the header
+            // after a 401) comes after the hub was built. In a browser the library puts the value in the access_token
+            // query parameter of the WebSocket request, where AuthService reads it; no value, no parameter.
             const connectionOptions: any = {
-                transport: signalR.HttpTransportType.WebSockets
+                transport: signalR.HttpTransportType.WebSockets,
+                accessTokenFactory: () => {
+                    const current = getAuthInfo();
+                    if (!current) return '';
+                    return current.type === 'Basic' ? current.token : `Bearer:${current.token}`;
+                }
             };
-            
-            let finalHubUrl = hubUrl;
-            
-            if (authInfo) {
-                const authQuery = authInfo.type === 'Basic' ? authInfo.token : `Bearer:${authInfo.token}`;
-                finalHubUrl = `${hubUrl}?access_token=${encodeURIComponent(authQuery)}`;
-            }
-            
+
             return new signalR.HubConnectionBuilder()
-                .withUrl(finalHubUrl, connectionOptions)
+                .withUrl(hubUrl, connectionOptions)
                 .withAutomaticReconnect({
                     nextRetryDelayInMilliseconds: retryContext => {
                         // Exponential backoff with max 3 retries

@@ -11,15 +11,15 @@ const fake = vi.hoisted(() => {
     on: vi.fn(),
     onreconnected: vi.fn(),
   }
-  // The URL each connection was built with: it carries the credentials (access_token), as WebSockets send no headers.
-  const urls: string[] = []
-  return { connection, urls }
+  // What each connection was built with: the URL and the options, which can hold the access token factory.
+  const built: { url: string; options?: { accessTokenFactory?: () => string | Promise<string> } }[] = []
+  return { connection, built }
 })
 
 vi.mock('@microsoft/signalr', () => {
   class HubConnectionBuilder {
-    withUrl(url: string) {
-      fake.urls.push(url)
+    withUrl(url: string, options?: { accessTokenFactory?: () => string | Promise<string> }) {
+      fake.built.push({ url, options })
       return this
     }
     withAutomaticReconnect() {
@@ -136,33 +136,50 @@ describe('BaseHub credentials', () => {
     vi.stubGlobal('localStorage', { getItem: (key: string) => stored[key] ?? null })
   }
 
-  const lastUrl = () => fake.urls[fake.urls.length - 1]
+  // The URL the WebSocket request goes to when the connection starts now. In a browser the library adds the value of
+  // accessTokenFactory, read at that moment, as access_token (WebSocketTransport); no value, no parameter.
+  const urlWhenStarting = async () => {
+    const { url, options } = fake.built[fake.built.length - 1]
+    const token = options?.accessTokenFactory ? await options.accessTokenFactory() : ''
+    return token ? `${url}${url.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(token)}` : url
+  }
 
   afterEach(() => {
     vi.unstubAllGlobals()
   })
 
-  it('sends the API key in API key mode', () => {
+  it('sends the API key in API key mode', async () => {
     signedIn('apikey', { sharpticker_api_key: 'short1' })
 
     new BaseHub()
 
-    expect(lastUrl()).toBe(`/ticker-notification-hub?access_token=${encodeURIComponent('Bearer:short1')}`)
+    expect(await urlWhenStarting()).toBe(`/ticker-notification-hub?access_token=${encodeURIComponent('Bearer:short1')}`)
   })
 
-  it('sends the Basic credentials in Basic mode', () => {
+  it('sends the Basic credentials in Basic mode', async () => {
     signedIn('basic', { sharpticker_basic_auth: 'dXNlcjpwYXNz' })
 
     new BaseHub()
 
-    expect(lastUrl()).toBe(`/ticker-notification-hub?access_token=${encodeURIComponent('dXNlcjpwYXNz')}`)
+    expect(await urlWhenStarting()).toBe(`/ticker-notification-hub?access_token=${encodeURIComponent('dXNlcjpwYXNz')}`)
   })
 
-  it('sends nothing when no key is stored', () => {
+  it('sends nothing when no key is stored', async () => {
     signedIn('apikey', {})
 
     new BaseHub()
 
-    expect(lastUrl()).toBe('/ticker-notification-hub')
+    expect(await urlWhenStarting()).toBe('/ticker-notification-hub')
+  })
+
+  // The hub is built when the app loads; signing in on the page comes later and stores the key then.
+  it('sends the key stored after the hub was built', async () => {
+    const stored: Record<string, string> = {}
+    signedIn('apikey', stored)
+    new BaseHub()
+
+    stored.sharpticker_api_key = 'short1'
+
+    expect(await urlWhenStarting()).toBe(`/ticker-notification-hub?access_token=${encodeURIComponent('Bearer:short1')}`)
   })
 })
