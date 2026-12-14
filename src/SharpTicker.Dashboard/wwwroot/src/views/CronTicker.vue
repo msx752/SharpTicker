@@ -2,12 +2,12 @@
 import { isCancel } from 'axios'
 import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch, type Ref } from 'vue'
 import { cronTickerService } from '@/http/services/cronTickerService'
-import { Status } from '@/http/services/types/base/baseHttpResponse.types'
 import { buildStatusChartOption, buildStatusTimeSeries } from '@/utilities/statusTimeSeries'
 import { useDialog } from '@/composables/useDialog'
 import { ConfirmDialogProps } from '@/components/common/ConfirmDialog.vue'
 import PaginationFooter from '@/components/PaginationFooter.vue'
 import RowActionsMenu from '@/components/common/RowActionsMenu.vue'
+import ChartDayRange from '@/components/common/ChartDayRange.vue'
 import { cronTickerMenuActions, cronRunNowReason } from '@/utilities/rowActions'
 import { useAlert } from '@/composables/useAlert'
 import { sleep } from '@/utilities/sleep'
@@ -22,6 +22,7 @@ import VChart, { THEME_KEY } from 'vue-echarts'
 import '@/utilities/echartsSetup'
 import { describeSchedule, scheduleTimeZoneNote } from '@/utilities/cronSchedule'
 import { nextRunText, statusName } from '@/utilities/cronRunSummary'
+import { statusColor, statusWord } from '@/utilities/statusStyle'
 import { relativeTime } from '@/utilities/relativeTime'
 import { runInitialLoad } from '@/utilities/initialLoad'
 import { createZoneReloadGate } from '@/utilities/zoneReloadGate'
@@ -31,6 +32,9 @@ import { useDisplay } from 'vuetify'
 import CronTickerDetailPanel from '@/components/crontickerComponents/CronTickerDetailPanel.vue'
 import { jobIdFromQuery, nameParts, PANEL_BESIDE_LIST_MIN_WIDTH, queryWithJob } from '@/utilities/jobDetail'
 import type { GetCronTickerResponse as CronRow } from '@/http/services/types/cronTickerService.types'
+
+// How many days the status charts reach back and ahead of today
+const chartDays = ref(3)
 
 const getCronTickerRangeGraphData = cronTickerService.getTimeTickersGraphDataRange()
 const getCronTickersPaginated = cronTickerService.getCronTickersPaginated()
@@ -207,18 +211,18 @@ const updateChartsAfterDataChange = async (changedId?: string) => {
     // If we have a selected ticker and it's the one that was changed, update its specific chart
     if (selectedCronTickerGraphData.value && changedId && selectedCronTickerGraphData.value === changedId) {
       // Update the specific ticker's chart
-      const res = await getCronTickerRangeGraphDataById.requestAsync(selectedCronTickerGraphData.value, -3, 3)
+      const res = await getCronTickerRangeGraphDataById.requestAsync(selectedCronTickerGraphData.value, -chartDays.value, chartDays.value)
       GetCronTickerRangeGraphData(res)
-      await updatePieChartForSelectedTicker(selectedCronTickerGraphData.value, -3, 3)
+      await updatePieChartForSelectedTicker(selectedCronTickerGraphData.value, -chartDays.value, chartDays.value)
     } else if (selectedCronTickerGraphData.value) {
       // If another ticker is selected, update its specific chart
-      const res = await getCronTickerRangeGraphDataById.requestAsync(selectedCronTickerGraphData.value, -3, 3)
+      const res = await getCronTickerRangeGraphDataById.requestAsync(selectedCronTickerGraphData.value, -chartDays.value, chartDays.value)
       GetCronTickerRangeGraphData(res)
-      await updatePieChartForSelectedTicker(selectedCronTickerGraphData.value, -3, 3)
+      await updatePieChartForSelectedTicker(selectedCronTickerGraphData.value, -chartDays.value, chartDays.value)
     } else {
       // No specific ticker selected, update overall chart
       chartData.value.title = 'Job statuses for all Cron Tickers'
-      const res = await getCronTickerRangeGraphData.requestAsync(-3, 3)
+      const res = await getCronTickerRangeGraphData.requestAsync(-chartDays.value, chartDays.value)
       GetCronTickerRangeGraphData(res)
     }
   } catch (error: any) {
@@ -241,17 +245,17 @@ const updateChartsAfterDeletion = async (deletedId: string) => {
       chartData.value.title = 'Job statuses for all Cron Tickers'
       
       // Update the main chart with overall data
-      const res = await getCronTickerRangeGraphData.requestAsync(-3, 3)
+      const res = await getCronTickerRangeGraphData.requestAsync(-chartDays.value, chartDays.value)
       GetCronTickerRangeGraphData(res)
     } else if (selectedCronTickerGraphData.value) {
       // If another ticker is selected, update its specific chart
-      const res = await getCronTickerRangeGraphDataById.requestAsync(selectedCronTickerGraphData.value, -3, 3)
+      const res = await getCronTickerRangeGraphDataById.requestAsync(selectedCronTickerGraphData.value, -chartDays.value, chartDays.value)
       GetCronTickerRangeGraphData(res)
-      await updatePieChartForSelectedTicker(selectedCronTickerGraphData.value, -3, 3)
+      await updatePieChartForSelectedTicker(selectedCronTickerGraphData.value, -chartDays.value, chartDays.value)
     } else {
       // No specific ticker selected, update overall chart
       chartData.value.title = 'Job statuses for all Cron Tickers'
-      const res = await getCronTickerRangeGraphData.requestAsync(-3, 3)
+      const res = await getCronTickerRangeGraphData.requestAsync(-chartDays.value, chartDays.value)
       GetCronTickerRangeGraphData(res)
     }
   } catch (error: any) {
@@ -275,10 +279,9 @@ const getTimeTickersGraphDataAndParseToGraph = async () => {
       .filter(item => item && item.item1 !== undefined && item.item2 !== undefined)
       .sort((a, b) => a.item2 - b.item2)
       .map((item) => {
-        const statusName = Status[item.item1] || `Status ${item.item1}`
-        const color = statusColors[item.item1] || '#999999' // fallback color
+        const color = statusColor(item.item1)
         return {
-          name: `${statusName} (${item.item2})`,
+          name: `${statusWord(item.item1)} (${item.item2})`,
           value: item.item2,
           itemStyle: {
             color: color
@@ -327,10 +330,9 @@ const updatePieChartForSelectedTicker = async (tickerId: string, min: number, ma
       .filter(([_, count]) => count > 0) // Only show statuses with data
       .sort(([_, a], [__, b]) => b - a) // Sort by count descending
       .map(([statusId, count]) => {
-        const statusName = Status[statusId] || `Status ${statusId}`
-        const color = statusColors[statusId] || '#999999'
+        const color = statusColor(statusId)
         return {
-          name: `${statusName} (${count})`,
+          name: `${statusWord(statusId)} (${count})`,
           value: count,
           itemStyle: {
             color: color
@@ -365,7 +367,7 @@ const GetCronTickerRangeGraphData = (res: GetCronTickerGraphDataRangeResponse[])
     return
   }
 
-  const built = buildStatusTimeSeries(res, (status) => Status[status] || `Unknown ${status}`)
+  const built = buildStatusTimeSeries(res, statusWord)
 
   chartData.value = { ...built, title: chartData.value.title }
 
@@ -447,7 +449,7 @@ const RunCronTickerOnDemand = async (id: string) => {
 
 const onRowAction = (key: string, item: GetCronTickerResponse) => {
   if (key === 'toggle') ToggleCronTickerEnabled(item.id, item.isEnabled)
-  else if (key === 'chart') void ShowCronTickerOccurrenceGraphData(item.function, item.id, -3, 3)
+  else if (key === 'chart') void ShowCronTickerOccurrenceGraphData(item.function, item.id, -chartDays.value, chartDays.value)
   else if (key === 'occurrences')
     cronOccurrenceDialog.open({ id: item.id, retries: item.retries, retryIntervals: item.retryIntervals })
   else if (key === 'delete')
@@ -515,7 +517,7 @@ onMounted(() => {
     loadTable: withZone(loadPageData),
     loadCharts: [
       withZone(async () => {
-        const res = await getCronTickerRangeGraphData.requestAsync(-3, 3)
+        const res = await getCronTickerRangeGraphData.requestAsync(-chartDays.value, chartDays.value)
         if (isMounted.value) GetCronTickerRangeGraphData(res)
       }),
       withZone(getTimeTickersGraphDataAndParseToGraph),
@@ -539,7 +541,7 @@ watch(
       await loadPageData()
 
       // Reload main range chart and pie distribution
-      const range = await getCronTickerRangeGraphData.requestAsync(-3, 3)
+      const range = await getCronTickerRangeGraphData.requestAsync(-chartDays.value, chartDays.value)
       GetCronTickerRangeGraphData(range)
       await getTimeTickersGraphDataAndParseToGraph()
 
@@ -551,7 +553,7 @@ watch(
           3
         )
         GetCronTickerRangeGraphData(res)
-        await updatePieChartForSelectedTicker(selectedCronTickerGraphData.value, -3, 3)
+        await updatePieChartForSelectedTicker(selectedCronTickerGraphData.value, -chartDays.value, chartDays.value)
       }
     } catch {
       // ignore errors on timezone-driven refresh
@@ -751,52 +753,10 @@ const totalOption = computed(() => ({
   ],
 }))
 
-const statusColors: { [key: number]: string } = {
-  0: '#A9A9A9', // Idle - Dark Gray
-  1: '#00CED1', // Queued - Dark Turquoise
-  2: '#6495ED', // InProgress - Royal Blue
-  3: '#32CD32', // Done - Lime Green
-  4: '#008000', // DueDone - Green
-  5: '#FF0000', // Failed - Red
-  6: '#FFD700', // Cancelled - Gold/Yellow
-  7: '#BA68C8', // Skipped - Medium Orchid (Purple)
-}
 
-const range = ref([-3, 3])
 
-const safeRange = computed({
-  get: () => range.value,
-  set: ([min, max]) => {
-    // Clamp min to [-10, -1]
-    min = Math.max(-10, Math.min(min, -1))
-
-    // Clamp max to [1, 10]
-    max = Math.max(1, Math.min(max, 10))
-
-    // Prevent invalid crossover
-    if (min >= max) {
-      // Reset to closest valid positions if they conflict
-      min = -1
-      max = 1
-    }
-
-    range.value = [min, max]
-  },
-})
-
-const safeMin = computed({
-  get: () => safeRange.value[0],
-  set: (val) => {
-    safeRange.value = [val || -1, safeRange.value[1]]
-  },
-})
-
-const safeMax = computed({
-  get: () => safeRange.value[1],
-  set: (val) => {
-    safeRange.value = [safeRange.value[0], val || 1]
-  },
-})
+// The days the status charts reach back and ahead; the buttons above the chart change it
+const range = computed(() => [-chartDays.value, chartDays.value])
 
 // ✅ Debounce utility
 function debounce<T extends (...args: any[]) => void>(fn: T, delay: number): T {
@@ -827,7 +787,7 @@ const fetchGraphData = debounce(async ([min, max]: number[]) => {
   }
 }, 100) // You can tweak delay to 200ms+ for inputs
 
-// ✅ Watch `safeRange` efficiently
+// Reload the charts when the days change
 watch(
   () => range.value.toString(), // Triggers only on actual [min, max] change
   () => {
@@ -876,11 +836,6 @@ const headersWithoutReadable = computed(() => {
 // Chart toggle state
 const activeChart = ref('line') // Default to line chart (Time Series Analysis)
 
-// Helper functions for enhanced functionality
-const resetRange = () => {
-  range.value = [-3, 3]
-}
-
 const refreshData = async () => {
   try {
     await loadPageData()
@@ -902,13 +857,19 @@ const refreshData = async () => {
   <div class="cron-ticker-dashboard">
     <!-- Content Section -->
     <div class="dashboard-content">
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Cron Tickers</h1>
+          <p class="page-subtitle">Recurring jobs: their schedule, their last run, and their next run.</p>
+        </div>
+        <v-btn variant="tonal" color="primary" prepend-icon="mdi-refresh" class="refresh-btn" :loading="getCronTickersPaginated.loader.value" @click="refreshData">
+          Refresh
+        </v-btn>
+      </div>
+
       <!-- Operations Table Section -->
-      <div class="table-section">
+      <div class="table-section" aria-label="Cron Tickers">
         <div class="section-header">
-          <h2 class="section-title">
-            <v-icon class="section-icon" color="primary">mdi-table</v-icon>
-            Cron Tickers
-          </h2>
           <div class="table-controls">
             <!-- Primary Actions Group -->
             <div class="primary-actions">
@@ -958,16 +919,6 @@ const refreshData = async () => {
                 <v-icon size="small" class="mr-1">mdi-pause-circle-outline</v-icon>
                 Disabled {{ disabledCount }}
               </v-chip>
-              <v-btn
-                icon
-                size="small"
-                variant="text"
-                color="primary"
-                @click="refreshData"
-                class="refresh-btn utility-btn"
-              >
-                <v-icon>mdi-refresh</v-icon>
-              </v-btn>
             </div>
           </div>
         </div>
@@ -1035,7 +986,7 @@ const refreshData = async () => {
                 :title="item.lastRun + ' (click to open the occurrences)'"
                 @click="onRowAction('occurrences', item)"
               >
-                <span class="last-run-status" :style="{ color: statusColors[item.lastStatus ?? -1] }">
+                <span class="last-run-status" :style="{ color: statusColor(item.lastStatus) }">
                   <v-icon size="10">mdi-circle</v-icon>
                   {{ statusName(item.lastStatus) }}
                 </span>
@@ -1155,45 +1106,7 @@ const refreshData = async () => {
 
         <!-- Time Series Analysis Chart -->
         <div v-if="activeChart === 'line'" class="chart-section">
-          <div class="range-controls">
-            <div class="range-header">
-              <div class="range-info">
-                <span class="range-label">Range:</span>
-                <span class="range-values">{{ safeRange[0] }} to {{ safeRange[1] }} days</span>
-              </div>
-              <div class="range-actions">
-                <v-btn
-                  icon
-                  size="x-small"
-                  variant="text"
-                  color="primary"
-                  @click="resetRange"
-                  class="reset-btn"
-                  density="compact"
-                >
-                  <v-icon size="x-small">mdi-refresh</v-icon>
-                </v-btn>
-              </div>
-            </div>
-
-            <div class="range-slider-container">
-              <v-range-slider
-                v-model="safeRange"
-                :max="10"
-                :min="-10"
-                :step="1"
-                hide-details
-                density="compact"
-                thumb-size="8"
-                color="primary"
-                class="range-slider"
-              ></v-range-slider>
-              <div class="range-labels">
-                <span class="range-min">Past</span>
-                <span class="range-max">Future</span>
-              </div>
-            </div>
-          </div>
+          <ChartDayRange v-model="chartDays" />
 
           <div class="chart-container">
             <v-chart
@@ -1288,6 +1201,27 @@ const refreshData = async () => {
 </template> 
 
 <style scoped>
+/* The page title, the same as the home page */
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.page-title {
+  font-size: 1.6rem;
+  font-weight: 700;
+  color: #e0e0e0;
+  margin: 0;
+}
+.page-subtitle {
+  margin: 4px 0 0;
+  color: #bdbdbd;
+  font-size: 0.9rem;
+}
+
 .last-run-cell {
   display: flex;
   flex-direction: column;
@@ -1325,7 +1259,7 @@ const refreshData = async () => {
 .dashboard-content {
   max-width: var(--dashboard-max-width);
   margin: 0 auto;
-  padding: 32px 24px 16px 24px;
+  padding: 20px 24px 16px 24px;
 }
 
 /* Analytics Overview Card */

@@ -12,7 +12,7 @@ import { ConfirmDialogProps } from '@/components/common/ConfirmDialog.vue'
 import PaginationFooter from '@/components/PaginationFooter.vue'
 import { describeExecution } from '@/utilities/dateTimeParser'
 import { useTimeZoneStore } from '@/stores/timeZoneStore'
-import { RUN_STATUS_FILTERS, STATUS_COLORS, STATUS_ICONS, STATUS_WORDS } from '@/utilities/statusStyle'
+import { RUN_STATUS_FILTERS, STATUS_COLORS, STATUS_ICONS, STATUS_WORDS, statusColor, statusIcon, statusWord } from '@/utilities/statusStyle'
 import TimeWindowPicker from '@/components/common/TimeWindowPicker.vue'
 import { isWindowSet, windowRange, windowText, type TimeWindow } from '@/utilities/timeWindow'
 
@@ -238,36 +238,9 @@ const onSubmitConfirmDialog = async () => {
     })
 }
 
-const seriesColors: { [key: string]: string } = {
-  Idle: '#A9A9A9', // Dark Gray
-  Queued: '#00CED1', // Dark Turquoise
-  InProgress: '#6495ED', // Royal Blue
-  Done: '#32CD32', // Lime Green
-  DueDone: '#008000', // Green
-  Failed: '#FF0000', // Red
-  Cancelled: '#FFD700', // Gold/Yellow
-  Skipped: '#BA68C8', // Medium Orchid (Purple)
-}
-
-const getStatusColor = (status: string | number) => {
-  const statusStr = typeof status === 'number' ? Status[status] : status
-  return seriesColors[statusStr] || '#999'
-}
-
-const getStatusIcon = (status: string | number) => {
-  const statusStr = typeof status === 'number' ? Status[status] : status
-  switch (statusStr) {
-    case 'Idle': return 'mdi-clock-outline'
-    case 'Queued': return 'mdi-queue'
-    case 'InProgress': return 'mdi-progress-clock'
-    case 'Done': return 'mdi-check-circle'
-    case 'DueDone': return 'mdi-check-circle-outline'
-    case 'Failed': return 'mdi-alert-circle'
-    case 'Cancelled': return 'mdi-cancel'
-    case 'Skipped': return 'mdi-skip-forward'
-    default: return 'mdi-help-circle'
-  }
-}
+// One colour and icon per status, the same as the lists and the panels
+const getStatusColor = (status: string | number) => statusColor(status)
+const getStatusIcon = (status: string | number) => statusIcon(status)
 
 const formatRetryIntervals = (item: any) => {
   if (!item.retryIntervals || item.retryIntervals.length === 0) {
@@ -421,9 +394,12 @@ const setRowProp = (propContext: any) => {
             <!-- Status Column -->
             <template v-slot:item.status="{ item }">
               <div class="status-cell">
-                <div class="status-badge" :style="{ backgroundColor: getStatusColor(item.status) }">
-                  <v-icon size="14" color="white">{{ getStatusIcon(item.status) }}</v-icon>
-                  <span class="status-text">{{ item.status }}</span>
+                <div
+                  class="status-badge"
+                  :style="{ color: getStatusColor(item.status), borderColor: getStatusColor(item.status), backgroundColor: `${getStatusColor(item.status)}22` }"
+                >
+                  <v-icon size="14" aria-hidden="true">{{ getStatusIcon(item.status) }}</v-icon>
+                  <span class="status-text">{{ statusWord(item.status) }}</span>
                 </div>
                 
                 <!-- Exception indicator for failed or skipped statuses -->
@@ -708,9 +684,7 @@ const setRowProp = (propContext: any) => {
 :deep(.enhanced-table .v-data-table-header__td) {
   color: #ffffff;
   font-weight: 600;
-  font-size: 0.75rem;
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
+  font-size: 0.8rem;
   padding: 8px 8px;
 }
 
@@ -755,17 +729,14 @@ const setRowProp = (propContext: any) => {
   align-items: center;
   gap: 4px;
   padding: 4px 8px;
+  border: 1px solid;
   border-radius: 12px;
   font-weight: 600;
-  font-size: 0.65rem;
-  color: white;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
+  font-size: 0.75rem;
 }
 
 .status-text {
-  font-size: 0.65rem;
+  font-size: 0.75rem;
 }
 
 .exception-indicator {

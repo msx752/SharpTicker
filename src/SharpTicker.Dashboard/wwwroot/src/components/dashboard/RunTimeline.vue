@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { formatDate } from '@/utilities/dateTimeParser'
 import StatusBadge from '@/components/common/StatusBadge.vue'
@@ -47,7 +47,22 @@ const LEGEND: { status: StatusName; text: string }[] = [
   { status: 'Idle', text: 'Planned' },
 ]
 
-const marks = computed(() => timelineMarks(props.runs, props.now, props.hours))
+// A mark is about 30 px wide with its count: marks of one lane are kept that far apart at the rail's real width
+const MARK_PX = 30
+const railEl = ref<HTMLElement | null>(null)
+const railWidth = ref(0)
+let railObserver: ResizeObserver | undefined
+onMounted(() => {
+  if (typeof ResizeObserver === 'undefined') return
+  railObserver = new ResizeObserver(([entry]) => (railWidth.value = entry.contentRect.width))
+  watch(railEl, (el, old) => {
+    if (old) railObserver?.unobserve(old)
+    if (el) railObserver?.observe(el)
+  }, { immediate: true })
+})
+onBeforeUnmount(() => railObserver?.disconnect())
+const markGap = computed(() => (railWidth.value > 0 ? Math.max(1.5, (MARK_PX / railWidth.value) * 100) : 1.5))
+const marks = computed(() => timelineMarks(props.runs, props.now, props.hours, markGap.value))
 const laneIndex = (lane: Mark['lane']) => LANES.findIndex((l) => l.lane === lane)
 
 const ticks = computed(() => {
@@ -94,6 +109,7 @@ const onMark = (m: Mark) => {
     <div v-if="loading && runs.length === 0" class="skeleton-rail" aria-busy="true"></div>
     <template v-else>
       <div
+        ref="railEl"
         class="rail"
         role="group"
         :aria-label="`Runs from ${rangeText(hours)} ago to ${rangeText(hours)} ahead: ${counts.past} ran, ${counts.failed} failed, ${counts.planned} planned.`"
@@ -109,7 +125,7 @@ const onMark = (m: Mark) => {
           type="button"
           class="mark"
           :class="{ active: selected?.key === m.key }"
-          :style="{ left: `${m.x}%`, top: `${(laneIndex(m.lane) + 0.5) * 25}%`, color: COLORS[m.status] }"
+          :style="{ left: `${m.left}%`, top: `${(laneIndex(m.lane) + 0.5) * 25}%`, color: COLORS[m.status] }"
           :aria-label="markLabel(m)"
           :title="markLabel(m)"
           :aria-expanded="m.runs.length > 1 ? selected?.key === m.key : undefined"

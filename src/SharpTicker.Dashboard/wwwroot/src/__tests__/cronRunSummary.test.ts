@@ -50,6 +50,9 @@ describe('statusName', () => {
   it('names the statuses and gives nothing for an unknown one', () => {
     expect(statusName(5)).toBe('Failed')
     expect(statusName(3)).toBe('Done')
+    expect(statusName(2)).toBe('Running')
+    expect(statusName(0)).toBe('Planned')
+    expect(statusName(4)).toBe('Done late')
     expect(statusName(null)).toBe('')
     expect(statusName(99)).toBe('')
   })

@@ -388,8 +388,10 @@ export function timelineRuns(d: TimelineData): Run[] {
 export interface Mark {
   key: string
   lane: Lane
-  /** Left position in percent of the window. */
+  /** Where the runs happened, in percent of the window. */
   x: number
+  /** Where the mark is drawn, in percent: `x`, moved just enough that marks of one lane do not cover each other. */
+  left: number
   /** The status shown: the worst of the runs in the mark. */
   status: StatusName
   runs: Run[]
@@ -397,7 +399,10 @@ export interface Mark {
 
 const SEVERITY: StatusName[] = ['Failed', 'Cancelled', 'InProgress', 'Skipped', 'Queued', 'DueDone', 'Done', 'Idle']
 
-/** Runs of one lane closer than `gap` percent are drawn as one mark with a count. Past and future are never merged. */
+/**
+ * Runs of one lane closer than `gap` percent are drawn as one mark with a count. Past and future are never merged, so
+ * two marks of one lane can still sit on both sides of now: those are drawn `gap` apart, so neither hides the other.
+ */
 export function timelineMarks(runs: Run[], now: number, hours: number, gap = 1.5): Mark[] {
   const from = now - hours * 3_600_000
   const span = hours * 2 * 3_600_000
@@ -414,11 +419,23 @@ export function timelineMarks(runs: Run[], now: number, hours: number, gap = 1.5
       if (SEVERITY.indexOf(run.status) < SEVERITY.indexOf(last.mark.status)) last.mark.status = run.status
       continue
     }
-    const mark: Mark = { key: run.key, lane, x, status: run.status, runs: [run] }
+    const mark: Mark = { key: run.key, lane, x, left: x, status: run.status, runs: [run] }
     marks.push(mark)
     lastByLane.set(lane, { mark, x2: x })
   }
+  for (const lane of new Set(marks.map((m) => m.lane))) spreadLane(marks.filter((m) => m.lane === lane), gap)
   return marks
+}
+
+/** Moves the drawn place of a lane's marks (in time order) so they are at least `gap` apart and stay inside 0–100. */
+function spreadLane(lane: Mark[], gap: number) {
+  for (const m of lane) m.left = m.x
+  for (let i = 1; i < lane.length; i++) lane[i].left = Math.max(lane[i].left, lane[i - 1].left + gap)
+  const last = lane.length - 1
+  if (last >= 0 && lane[last].left > 100) {
+    lane[last].left = 100
+    for (let i = last - 1; i >= 0; i--) lane[i].left = Math.min(lane[i].left, lane[i + 1].left - gap)
+  }
 }
 
 // ---------------------------------------------------------------- nodes

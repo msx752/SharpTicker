@@ -1,13 +1,8 @@
-export const STATUS_COLORS: Record<number, string> = {
-  0: '#A9A9A9', // Idle
-  1: '#00CED1', // Queued
-  2: '#6495ED', // InProgress
-  3: '#32CD32', // Done
-  4: '#008000', // DueDone
-  5: '#FF0000', // Failed
-  6: '#FFD700', // Cancelled
-  7: '#BA68C8', // Skipped
-}
+import { STATUS_NAMES } from '@/utilities/overview'
+import { STATUS_COLORS as COLORS_BY_NAME } from '@/utilities/statusStyle'
+
+/** The status colours by status number, the same as everywhere else in the dashboard. */
+export const STATUS_COLORS: Record<number, string> = Object.fromEntries(STATUS_NAMES.map((name, i) => [i, COLORS_BY_NAME[name]]))
 
 const FALLBACK_COLOR = '#999999'
 

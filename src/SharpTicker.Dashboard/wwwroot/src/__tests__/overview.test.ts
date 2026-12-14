@@ -9,6 +9,7 @@ import {
   timelineRuns,
   toMs,
   type RawJob,
+  type StatusName,
   sentence,
   rangeText,
   tickText,
@@ -288,6 +289,35 @@ describe('timeline', () => {
     ])
     expect(marks[1].x).toBeLessThan(50)
     expect(marks[2].x).toBeGreaterThan(50)
+  })
+
+  it('draws two marks of one lane at least a mark apart, even on both sides of now', () => {
+    const at = (m: number) => now + m * 60_000
+    const run = (key: string, status: StatusName, minutes: number) => ({ key, kind: 'time' as const, title: key, status, at: at(minutes), to: '' })
+    // A running job just before now and a queued one just after: the same lane, never joined
+    const marks = timelineMarks([run('a', 'InProgress', -0.2), run('b', 'Queued', 0.2)], now, 24, 2)
+    expect(marks).toHaveLength(2)
+    expect(marks[0].lane).toBe(marks[1].lane)
+    expect(marks[1].left - marks[0].left).toBeGreaterThanOrEqual(2)
+    // The time position is kept; only the drawing moves
+    expect(marks[0].x).toBeLessThan(50)
+    expect(marks[1].x).toBeGreaterThan(50)
+  })
+
+  it('keeps spread marks inside the window', () => {
+    const at = (m: number) => now + m * 60_000
+    const run = (key: string, status: StatusName, minutes: number) => ({ key, kind: 'time' as const, title: key, status, at: at(minutes), to: '' })
+    // A gap of 60 % pushes the second mark past the end, so both move back inside and stay 60 % apart
+    const marks = timelineMarks([run('a', 'InProgress', -0.1), run('b', 'Queued', 0.1)], now, 1, 60)
+    expect(marks).toHaveLength(2)
+    expect(marks[1].left).toBeLessThanOrEqual(100)
+    expect(marks[0].left).toBeGreaterThanOrEqual(0)
+    expect(marks[1].left - marks[0].left).toBeGreaterThanOrEqual(60 - 1e-9)
+  })
+
+  it('draws a lone mark where it ran', () => {
+    const marks = timelineMarks([{ key: 'a', kind: 'time', title: 'a', status: 'Done', at: now - 3_600_000, to: '' }], now, 12)
+    expect(marks[0].left).toBeCloseTo(marks[0].x, 9)
   })
 })
 

@@ -22,6 +22,7 @@ import { useRoute, useRouter } from 'vue-router'
 import TimeTickerDetailPanel from '@/components/timetickerComponents/TimeTickerDetailPanel.vue'
 import { findPath } from '@/utilities/chainFlow'
 import TimeWindowPicker from '@/components/common/TimeWindowPicker.vue'
+import ChartDayRange from '@/components/common/ChartDayRange.vue'
 import { isWindowSet, queryWithWindow, windowFromQuery, windowRange, type TimeWindow } from '@/utilities/timeWindow'
 import { useDisplay } from 'vuetify'
 import {
@@ -37,6 +38,7 @@ import {
 import VChart, { THEME_KEY } from 'vue-echarts'
 import { runInitialLoad } from '@/utilities/initialLoad'
 import { countFailedBelow, isPartiallyDone } from '@/utilities/partialOutcome'
+import { PARTLY_DONE, STATUS_WORDS, statusColor, statusWord } from '@/utilities/statusStyle'
 import { createZoneReloadGate } from '@/utilities/zoneReloadGate'
 import '@/utilities/echartsSetup'
 import type { GetTimeTickerGraphDataRangeResponse } from '@/http/services/types/timeTickerService.types'
@@ -178,7 +180,7 @@ onMounted(() => {
       }
     },
     loadTable: withZone(loadPageData),
-    loadCharts: [withZone(() => loadTimeSeriesChartData(-3, 3)), withZone(loadPieChartData)],
+    loadCharts: [withZone(() => loadTimeSeriesChartData(-chartDays.value, chartDays.value)), withZone(loadPieChartData)],
     showCharts: () => {
       chartsReady.value = true
     },
@@ -194,7 +196,7 @@ watch(
     if (!zoneGate.shouldReload(zone)) return
     try {
       await loadPageData()
-      await loadTimeSeriesChartData(-3, 3)
+      await loadTimeSeriesChartData(-chartDays.value, chartDays.value)
       await loadPieChartData()
     } catch {
       // ignore errors on timezone-driven refresh
@@ -281,19 +283,17 @@ const clearFilters = async () => {
 }
 
 // Mirrors the TickerStatus enum order.
+// The value is the status the server filters by; the title is the word the dashboard shows for it
 const statusFilterOptions = [
   { value: null, title: 'All statuses' },
-  { value: 'Idle', title: 'Idle' },
-  { value: 'Queued', title: 'Queued' },
-  { value: 'InProgress', title: 'In Progress' },
-  { value: 'Done', title: 'Done' },
-  { value: 'DueDone', title: 'Due Done' },
-  { value: 'Failed', title: 'Failed' },
-  { value: 'Cancelled', title: 'Cancelled' },
-  { value: 'Skipped', title: 'Skipped' },
+  ...(['Idle', 'Queued', 'InProgress', 'Done', 'DueDone', 'Failed', 'Cancelled', 'Skipped'] as const).map((value) => ({ value, title: STATUS_WORDS[value] })),
 ]
 
 // Chart data loading functions
+// How many days the status chart reaches back and ahead of today
+const chartDays = ref(3)
+watch(chartDays, (days) => void loadTimeSeriesChartData(-days, days))
+
 const loadTimeSeriesChartData = async (min: number, max: number) => {
   try {
     chartLoading.value = true
@@ -322,7 +322,7 @@ const loadPieChartData = async () => {
 }
 
 const processTimeSeriesData = (data: GetTimeTickerGraphDataRangeResponse[]) => {
-  const built = buildStatusTimeSeries(data, (status) => Status[status] || `Status ${status}`)
+  const built = buildStatusTimeSeries(data, statusWord)
 
   chartData.value = { ...built, title: chartData.value.title }
 
@@ -335,25 +335,13 @@ const processPieChartData = (data: any[]) => {
     return
   }
 
-  const statusColors: { [key: number]: string } = {
-    0: '#A9A9A9', // Idle - Dark Gray
-    1: '#00CED1', // Queued - Dark Turquoise
-    2: '#6495ED', // InProgress - Royal Blue
-    3: '#32CD32', // Done - Lime Green
-    4: '#008000', // DueDone - Green
-    5: '#FF0000', // Failed - Red
-    6: '#FFD700', // Cancelled - Gold/Yellow
-    7: '#BA68C8', // Skipped - Medium Orchid (Purple)
-  }
-
   const chartDataProcessed = data
     .filter(item => item && item.item1 !== undefined && item.item2 !== undefined)
     .sort((a, b) => a.item2 - b.item2)
     .map((item) => {
-      const statusName = Status[item.item1] || `Status ${item.item1}`
-      const color = statusColors[item.item1] || '#999999' // Default gray if status not found
+      const color = statusColor(item.item1)
       return {
-        name: `${statusName} (${item.item2})`,
+        name: `${statusWord(item.item1)} (${item.item2})`,
         value: item.item2,
         itemStyle: {
           color: color
@@ -407,7 +395,7 @@ const addHubListeners = async () => {
   // Batch insert notification: just refresh current view and charts once
   TickerNotificationHub.onReceiveAddTimeTickersBatch(() => {
     loadPageData()
-    loadTimeSeriesChartData(-3, 3)
+    loadTimeSeriesChartData(-chartDays.value, chartDays.value)
     loadPieChartData()
   })
 }
@@ -719,37 +707,11 @@ const getRequestMatchType = computed(() => {
 // Get the actual hex color for a status
 // A chain that ended Done but has a failed or cancelled job below it reads PartiallyDone, in amber. See utilities/partialOutcome.ts.
 const chipColor = (item: { status: string | number; children?: any[] | null }) =>
-  isPartiallyDone(item) ? '#FFB300' : getStatusHexColor(item.status)
+  isPartiallyDone(item) ? PARTLY_DONE.color : statusColor(item.status)
 
 const partialHint = (item: { children?: any[] | null }) => {
   const failed = countFailedBelow(item)
   return `Done, but ${failed} ${failed === 1 ? 'job' : 'jobs'} below it failed or ${failed === 1 ? 'was' : 'were'} cancelled`
-}
-
-const getStatusHexColor = (status: string | number) => {
-  // Convert numeric status to string name
-  const statusStr = typeof status === 'number' ? Status[status] : status
-  
-  switch (statusStr) {
-    case 'Done':
-      return '#32CD32' // Lime Green
-    case 'DueDone':
-      return '#008000' // Green
-    case 'InProgress':
-      return '#6495ED' // Royal Blue
-    case 'Queued':
-      return '#00CED1' // Dark Turquoise
-    case 'Idle':
-      return '#A9A9A9' // Dark Gray
-    case 'Failed':
-      return '#FF0000' // Red
-    case 'Cancelled':
-      return '#FFD700' // Gold/Yellow
-    case 'Skipped':
-      return '#BA68C8' // Medium Orchid (Purple)
-    default:
-      return '#808080' // Default gray
-  }
 }
 
 const refreshData = async () => {
@@ -878,8 +840,7 @@ const onRowClick = (event: Event, row: { item: GetTimeTickerResponse }) => {
   openJob(row.item.id)
 }
 
-const statusLabel = (item: GetTimeTickerResponse) =>
-  isPartiallyDone(item) ? 'PartiallyDone' : typeof item.status === 'number' ? Status[item.status] : item.status
+const statusLabel = (item: GetTimeTickerResponse) => (isPartiallyDone(item) ? PARTLY_DONE.word : statusWord(item.status))
 
 const panelEdit = (duplicate: boolean) => {
   const job = openFound.value?.job
@@ -898,13 +859,19 @@ const canBeForceDeleted = ref<string[]>([])
   <div class="time-ticker-dashboard">
     <!-- Content Section -->
     <div class="dashboard-content">
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Time Tickers</h1>
+          <p class="page-subtitle">One-off jobs: when they run, how they ended, and what runs after them.</p>
+        </div>
+        <v-btn variant="tonal" color="primary" prepend-icon="mdi-refresh" class="refresh-btn" :loading="getTimeTickersPaginated.loader.value" @click="refreshData">
+          Refresh
+        </v-btn>
+      </div>
+
       <!-- Operations Table Section -->
-      <div class="table-section">
+      <div class="table-section" aria-label="Time Tickers">
         <div class="section-header">
-          <h2 class="section-title">
-            <v-icon class="section-icon" color="primary">mdi-table</v-icon>
-            Time Tickers
-          </h2>
           <div class="table-controls">
             <!-- Actions on the left; the count and the refresh on the right -->
             <div class="controls-row">
@@ -1003,16 +970,6 @@ const canBeForceDeleted = ref<string[]>([])
                   getTimeTickersPaginated.loader.value ? 'Loading...' : `${totalCount} total items`
                 }}
               </v-chip>
-              <v-btn
-                icon
-                size="small"
-                variant="text"
-                color="primary"
-                @click="refreshData"
-                class="refresh-btn utility-btn"
-              >
-                <v-icon>mdi-refresh</v-icon>
-              </v-btn>
               </div>
             </div>
 
@@ -1248,7 +1205,7 @@ const canBeForceDeleted = ref<string[]>([])
                   <v-icon size="x-small" class="mr-1" v-else-if="isPartiallyDone(item)"> mdi-alert-circle-check-outline </v-icon>
                   <v-icon size="x-small" class="mr-1" v-else-if="hasStatus(item.status, Status.Done) || hasStatus(item.status, Status.DueDone)"> mdi-check-circle </v-icon>
                   <v-icon size="x-small" class="mr-1" v-else-if="hasStatus(item.status, Status.Skipped)"> mdi-debug-step-over </v-icon>
-                  <span class="font-weight-medium text-caption">{{ isPartiallyDone(item) ? 'PartiallyDone' : item.status }}</span>
+                  <span class="font-weight-medium text-caption">{{ statusLabel(item) }}</span>
                 </v-chip>
               </div>
             </template>
@@ -1443,6 +1400,7 @@ const canBeForceDeleted = ref<string[]>([])
 
         <!-- Time Series Analysis Chart -->
         <div v-if="activeChart === 'line'" class="chart-section">
+          <ChartDayRange v-model="chartDays" />
           <div class="chart-wrapper">
             <v-chart
               v-if="chartsReady"
@@ -1537,6 +1495,27 @@ const canBeForceDeleted = ref<string[]>([])
 </template>
 
 <style scoped>
+/* The page title, the same as the home page */
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.page-title {
+  font-size: 1.6rem;
+  font-weight: 700;
+  color: #e0e0e0;
+  margin: 0;
+}
+.page-subtitle {
+  margin: 4px 0 0;
+  color: #bdbdbd;
+  font-size: 0.9rem;
+}
+
 .loading-spin {
   animation: spin 1s linear infinite;
 }
@@ -1742,7 +1721,7 @@ const canBeForceDeleted = ref<string[]>([])
 .dashboard-content {
   max-width: var(--dashboard-max-width);
   margin: 0 auto;
-  padding: 32px 24px 16px 24px;
+  padding: 20px 24px 16px 24px;
 }
 
 /* Table Section */

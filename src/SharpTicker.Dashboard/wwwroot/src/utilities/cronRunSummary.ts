@@ -1,5 +1,6 @@
 import { formatDate } from '@/utilities/dateTimeParser'
 import { relativeTime } from '@/utilities/relativeTime'
+import { statusWord } from '@/utilities/statusStyle'
 
 /** What the server answers for one cron: see `CronRunSummary` in the dashboard endpoints. */
 export interface CronRunSummaryResponse {
@@ -22,20 +23,9 @@ export interface CronRunFields {
   nextRun?: string
 }
 
-// The numbers are TickerStatus, as in the Status enum; they are written out so this file does not depend on that module
-const STATUS_NAMES: Record<number, string> = {
-  0: 'Idle',
-  1: 'Queued',
-  2: 'In progress',
-  3: 'Done',
-  4: 'Done (late)',
-  5: 'Failed',
-  6: 'Cancelled',
-  7: 'Skipped',
-}
-
+/** The word for a cron's last status, the same word the rest of the dashboard uses; empty when there is none. */
 export const statusName = (status: number | null | undefined): string =>
-  status == null ? '' : (STATUS_NAMES[status] ?? '')
+  status == null || !Number.isInteger(status) || status < 0 || status > 7 ? '' : statusWord(status)
 
 /** The times are formatted in the zone the dashboard shows, so a change of that zone needs a new call. */
 export function toRunFields(summary: CronRunSummaryResponse, timeZone: string): CronRunFields {

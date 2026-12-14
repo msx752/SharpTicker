@@ -38,6 +38,27 @@ export const STATUS_WORDS: Record<StatusName, string> = {
   Skipped: 'Skipped',
 }
 
+/** A done job with a job below it that failed or was cancelled: the lists mark it apart from a plain "Done". */
+export const PARTLY_DONE = { word: 'Partly done', color: '#ffb300', icon: 'mdi-alert-circle-check-outline' }
+
+/** The word for a status given as its name or its number; an unknown value is shown as it came. */
+export function statusWord(value: number | string | null | undefined): string {
+  const name = statusName(value)
+  return name ? STATUS_WORDS[name] : value == null ? '' : String(value)
+}
+
+/** The colour for a status given as its name or its number; grey for an unknown value. */
+export function statusColor(value: number | string | null | undefined): string {
+  const name = statusName(value)
+  return name ? STATUS_COLORS[name] : '#9e9e9e'
+}
+
+/** The icon for a status given as its name or its number. */
+export function statusIcon(value: number | string | null | undefined): string {
+  const name = statusName(value)
+  return name ? STATUS_ICONS[name] : 'mdi-help-circle-outline'
+}
+
 /** Colour, icon and word of a status given as its name or its number; null for an unknown value. */
 export function statusLook(value: number | string | null | undefined) {
   const name = statusName(value)
