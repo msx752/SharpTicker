@@ -1107,7 +1107,13 @@ public static class DashboardEndpoints
         var scheduler = context.RequestServices.GetRequiredService<ISharpTickerHostScheduler>();
         var dashboardOptions = context.RequestServices.GetRequiredService<DashboardOptionsBuilder>();
 
-        await WriteJson(context, new HostStatusResponse { IsRunning = scheduler.IsRunning }, dashboardOptions.DashboardJsonOptions);
+        var taskScheduler = context.RequestServices.GetService<ISharpTickerTaskScheduler>();
+
+        await WriteJson(context, new HostStatusResponse
+        {
+            IsRunning = scheduler.IsRunning,
+            ActiveThreads = taskScheduler?.ActiveWorkers ?? 0
+        }, dashboardOptions.DashboardJsonOptions);
     }
 
     private static async Task GetLastWeekJobStatus<TTimeTicker, TCronTicker>(HttpContext context)

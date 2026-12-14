@@ -33,12 +33,14 @@ class BaseHub {
                 // Check window config to determine auth mode
                 const config = window.SharpTickerConfig;
                 
-                if (config?.auth?.mode === 'bearer') {
-                    const bearerToken = localStorage.getItem('sharpticker_bearer_token');
-                    if (bearerToken) {
+                // The server sends the API key mode as 'apikey' (AuthMode.ApiKey), and the sign-in keeps the key under
+                // 'sharpticker_api_key' (services/auth.ts). The key goes to the hub as a Bearer token.
+                if (config?.auth?.mode === 'apikey') {
+                    const apiKey = localStorage.getItem('sharpticker_api_key');
+                    if (apiKey) {
                         return {
                             type: 'Bearer',
-                            token: bearerToken
+                            token: apiKey
                         };
                     }
                 }
@@ -79,20 +81,21 @@ class BaseHub {
         const useWebSocketsOnly = true; // Set to false if you want to allow fallback transports
         
         if (useWebSocketsOnly) {
-            // WebSocket transport - use access_token query parameter for auth
+            // WebSocket transport - use access_token query parameter for auth. The credentials are read each time the
+            // connection starts, not once when the page loads: a sign-in on the page (the sign-in page, or the header
+            // after a 401) comes after the hub was built. In a browser the library puts the value in the access_token
+            // query parameter of the WebSocket request, where AuthService reads it; no value, no parameter.
             const connectionOptions: any = {
-                transport: signalR.HttpTransportType.WebSockets
+                transport: signalR.HttpTransportType.WebSockets,
+                accessTokenFactory: () => {
+                    const current = getAuthInfo();
+                    if (!current) return '';
+                    return current.type === 'Basic' ? current.token : `Bearer:${current.token}`;
+                }
             };
-            
-            let finalHubUrl = hubUrl;
-            
-            if (authInfo) {
-                const authQuery = authInfo.type === 'Basic' ? authInfo.token : `Bearer:${authInfo.token}`;
-                finalHubUrl = `${hubUrl}?access_token=${encodeURIComponent(authQuery)}`;
-            }
-            
+
             return new signalR.HubConnectionBuilder()
-                .withUrl(finalHubUrl, connectionOptions)
+                .withUrl(hubUrl, connectionOptions)
                 .withAutomaticReconnect({
                     nextRetryDelayInMilliseconds: retryContext => {
                         // Exponential backoff with max 3 retries
@@ -158,16 +161,33 @@ class BaseHub {
         }
     }
 
+    // The start in flight, if any. A second caller waits for it and gets its result: returning at once while the
+    // connection is still Connecting made callers take a start that later failed for a success.
+    private startInFlight: Promise<void> | null = null;
+
     // Start Connection
     async startConnectionAsync(): Promise<void> {
         if (this.connection.state === signalR.HubConnectionState.Connected) {
             return;
         }
-        
+
+        if (this.startInFlight) {
+            return this.startInFlight;
+        }
+
         if (this.connection.state === signalR.HubConnectionState.Connecting) {
             return;
         }
-        
+
+        this.startInFlight = this.startCore();
+        try {
+            await this.startInFlight;
+        } finally {
+            this.startInFlight = null;
+        }
+    }
+
+    private async startCore(): Promise<void> {
         try {
             console.log('🔗 SignalR: Starting connection...');
             await this.connection.start();

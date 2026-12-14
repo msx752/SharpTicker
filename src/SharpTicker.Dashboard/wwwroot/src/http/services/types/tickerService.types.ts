@@ -33,6 +33,7 @@ export class GetNextPlannedTickerResponse{
 
 export class GetTickerHostStatusResponse{
     isRunning!:boolean;
+    activeThreads!:number;
 }
 
 

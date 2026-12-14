@@ -488,7 +488,7 @@
                               </v-chip>
                             </div>
                             <div class="child-details ml-6">
-                              <div><strong>Condition:</strong> {{ child.runCondition || 'None' }}</div>
+                              <div><strong>Condition:</strong> {{ runConditionLabel(child.runCondition) }}</div>
                               <div><strong>Description:</strong> {{ child.description || 'No description' }}</div>
                               <div><strong>Retries:</strong> {{ child.retries }}</div>
                             </div>
@@ -752,6 +752,9 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useFunctionNameStore } from '@/stores/functionNames'
 import { tickerService } from '@/http/services/tickerService'
 import { timeTickerService } from '@/http/services/timeTickerService'
+import { RUN_CONDITIONS, runConditionLabel } from '@/utilities/runConditions'
+import { useTimeZoneStore } from '@/stores/timeZoneStore'
+import { toWallClockText } from '@/utilities/schedulerTime'
 
 // Props
 interface Props {
@@ -775,6 +778,7 @@ const emit = defineEmits<Emits>()
 const functionNamesStore = useFunctionNameStore()
 const getTickerRequestData = tickerService.getRequestData()
 const addChainJobs = timeTickerService.addChainJobs()
+const timeZoneStore = useTimeZoneStore()
 
 // Reactive state
 const isOpen = computed({
@@ -834,14 +838,7 @@ const functionNames = computed(() => {
   return functionNamesStore.data || []
 })
 
-const runConditions = computed(() => [
-  { title: 'On Success', value: 0 },
-  { title: 'On Failure', value: 1 },
-  { title: 'On Cancelled', value: 2 },
-  { title: 'On Failure or Cancelled', value: 3 },
-  { title: 'On Any Completed Status', value: 4 },
-  { title: 'In Progress (Parallel)', value: 5 }
-])
+const runConditions = computed(() => RUN_CONDITIONS)
 
 const retryIntervalItems = [
   { header: true, title: 'Select suggested intervals or create one' },
@@ -1169,9 +1166,8 @@ const createChainJobs = async () => {
     const getExecutionTime = (job: any) => {
       if (job.ignoreDateTime) return undefined
       if (job.executionDate && job.executionTime) {
-        const [hours, minutes, seconds = 0] = job.executionTime.split(':').map(Number)
-        const parsedExecutionDate = new Date(job.executionDate).setHours(hours, minutes, seconds, 0)
-        return new Date(parsedExecutionDate).toISOString()
+        // A wall-clock time in the scheduler's zone, sent with timeZoneId below (as the Add dialog does).
+        return toWallClockText(job.executionDate, job.executionTime) ?? null
       }
       return null
     }
@@ -1218,7 +1214,7 @@ const createChainJobs = async () => {
     })
 
     const addChainJobs = timeTickerService.addChainJobs()
-    addChainJobs.requestAsync(chainRoot)
+    addChainJobs.requestAsync(chainRoot, timeZoneStore.schedulerTimeZone || timeZoneStore.effectiveTimeZone)
         .then((result) => {
             emit('created', result)
             closeModal()
