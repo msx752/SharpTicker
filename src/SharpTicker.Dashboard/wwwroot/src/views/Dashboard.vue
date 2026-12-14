@@ -3,7 +3,6 @@ import { tickerService } from '@/http/services/tickerService'
 import { formatDate } from '@/utilities/dateTimeParser'
 import { summarizeJobStatuses, formatShare } from '@/utilities/jobStatistics'
 import { priorityNote } from '@/utilities/priorityNote'
-import { lockHoldersSubtitle, toLockHolderRow, type LockHolderRow } from '@/utilities/lockHolders'
 import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
 import TickerNotificationHub, { methodName } from '@/hub/tickerNotificationHub'
 import { useFunctionNameStore } from '@/stores/functionNames'
@@ -12,6 +11,25 @@ import { useTimeZoneStore } from '@/stores/timeZoneStore'
 import { Status } from '@/http/services/types/base/baseHttpResponse.types'
 import { isAxiosError, isCancel } from 'axios'
 import { ActionFailedError } from '@/http/base/actionResponse'
+import type { LockHolderEntry } from '@/utilities/lockHolders'
+import { overviewService, TIMELINE_CRONS, TIMELINE_JOBS, TIMELINE_RUNS_PER_CRON } from '@/http/services/overviewService'
+import {
+  attentionRows,
+  nodeRows,
+  statusName,
+  timelineRuns,
+  type CronSummary,
+  type RawCron,
+  type RawJob,
+  type RawOccurrence,
+  rangeText,
+  TIMELINE_RANGES,
+  attentionSummary,
+  splitNodes,
+  ATTENTION_VISIBLE,
+  type AttentionData,
+} from '@/utilities/overview'
+import RunTimeline from '@/components/dashboard/RunTimeline.vue'
 
 const getNextPlannedTicker = tickerService.getNextPlannedTicker()
 const getOptions = tickerService.getOptions()
@@ -19,6 +37,116 @@ const getMachineJobs = tickerService.getMachineJobs()
 const getJobStatusesPastWeek = tickerService.getJobStatusesPastWeek()
 const getJobStatusesOverall = tickerService.getJobStatusesOverall()
 const getTickerHostStatus = tickerService.getTickerHostStatus()
+
+// What the overview reads when the page opens (Refresh reads it again); the host error and worker use update live.
+// How far the timeline reaches each way from now: narrow to read a busy hour, wide to see a week or a month.
+const timelineHours = ref(24)
+const now = ref(Date.now())
+const overviewLoading = ref(true)
+const failedJobs = ref<{ total: number; items: RawJob[] } | null>(null)
+const runningJobs = ref<RawJob[]>([])
+const windowJobs = ref<RawJob[]>([])
+const crons = ref<RawCron[]>([])
+const cronSummaries = ref<CronSummary[]>([])
+const cronRuns = ref<Record<string, RawOccurrence[]>>({})
+const lockHolderEntries = ref<LockHolderEntry[]>([])
+
+const loadOverview = async () => {
+  overviewLoading.value = true
+  now.value = Date.now()
+  await loadSection(async () => {
+    failedJobs.value = await overviewService.timeTickers(5, 'Failed')
+  })
+  await loadSection(async () => {
+    runningJobs.value = (await overviewService.timeTickers(TIMELINE_JOBS, 'InProgress')).items
+  })
+  await loadSection(async () => {
+    windowJobs.value = (await overviewService.timeTickers(TIMELINE_JOBS)).items
+  })
+  await loadSection(async () => {
+    crons.value = await overviewService.crons()
+    cronSummaries.value = await overviewService.cronSummaries(crons.value.map((c) => c.id))
+    // Past runs: the crons that ran most recently first, and every cron whose last run failed.
+    const recent = [...cronSummaries.value]
+      .filter((x) => x.lastRun)
+      .sort((a, b) => (b.lastRun ?? '').localeCompare(a.lastRun ?? ''))
+      .slice(0, TIMELINE_CRONS)
+    const failedIds = cronSummaries.value.filter((x) => statusName(x.lastStatus) === 'Failed').map((x) => x.id)
+    const ids = [...new Set([...recent.map((x) => x.id), ...failedIds])]
+    const runs: Record<string, RawOccurrence[]> = {}
+    for (const id of ids) runs[id] = await overviewService.cronRuns(id, TIMELINE_RUNS_PER_CRON)
+    cronRuns.value = runs
+  })
+  overviewLoading.value = false
+}
+
+const allWorkersBusy = computed(() => {
+  const max = Number(getOptions.response.value?.maxConcurrency ?? 0)
+  return max > 0 && Number(activeThreads.value) >= max
+})
+
+const attentionData = computed(() =>
+  ({
+    now: now.value,
+    hostError: getOptions.response.value?.lastHostExceptionMessage,
+    allWorkersBusy: allWorkersBusy.value,
+    failed: failedJobs.value,
+    running: runningJobs.value,
+    failedCrons: cronSummaries.value
+      .filter((x) => statusName(x.lastStatus) === 'Failed')
+      .flatMap((summary) => {
+        const cron = crons.value.find((c) => c.id === summary.id)
+        if (!cron) return []
+        const occurrence = (cronRuns.value[summary.id] ?? []).find((o) => o.id === summary.lastOccurrenceId) ?? null
+        return [{ cron, summary, occurrence }]
+      }),
+    lockHolders: lockHolderEntries.value,
+  }) satisfies AttentionData,
+)
+const attention = computed(() => attentionRows(attentionData.value))
+const attentionCounts = computed(() => attentionSummary(attentionData.value))
+// A long list shows its first rows; the rest opens on demand, so the card cannot push the page down.
+const attentionExpanded = ref(false)
+const attentionShown = computed(() => (attentionExpanded.value ? attention.value : attention.value.slice(0, ATTENTION_VISIBLE)))
+const attentionHidden = computed(() => attention.value.length - attentionShown.value.length)
+
+const runs = computed(() =>
+  timelineRuns({
+    now: now.value,
+    hours: timelineHours.value,
+    jobs: windowJobs.value,
+    crons: crons.value,
+    summaries: cronSummaries.value,
+    occurrences: cronRuns.value,
+  }),
+)
+const timelineNote = computed(
+  () =>
+    `Read from the latest ${TIMELINE_JOBS} time tickers with their chain jobs, the last ${TIMELINE_RUNS_PER_CRON} runs of up to ${TIMELINE_CRONS} crons, and the next run of each cron.`,
+)
+
+const nodes = computed(() =>
+  nodeRows({
+    now: now.value,
+    lockHolders: lockHolderEntries.value,
+    running: runningJobs.value,
+    currentNode: getOptions.response.value?.currentMachine,
+    hostRunning: getTickerHostStatus.response.value?.isRunning ?? null,
+  }),
+)
+// Idle nodes are folded away: with many nodes the card would otherwise fill the page with rows that need nothing.
+const nodeSplit = computed(() => splitNodes(nodes.value))
+const idleNodesOpen = ref(false)
+const nodesShown = computed(() => (idleNodesOpen.value ? [...nodeSplit.value.shown, ...nodeSplit.value.folded] : nodeSplit.value.shown))
+const heartbeatKnown = computed(() => lockHolderEntries.value.some((e) => e.hasHeartbeat === true || e.hasHeartbeat === false))
+
+const waiting = computed(() => {
+  const count = (name: string) => statuses.value.find((x) => x.name === name)?.count ?? 0
+  return { idle: count('Idle'), queued: count('Queued') }
+})
+const enabledCrons = computed(() => crons.value.filter((c) => c.isEnabled !== false).length)
+
+let clock: ReturnType<typeof setInterval> | undefined
 const functionNamesStore = useFunctionNameStore()
 const dashboardStore = useDashboardStore()
 const timeZoneStore = useTimeZoneStore()
@@ -77,9 +205,7 @@ onMounted(async () => {
 
   await loadSection(() =>
     getMachineJobs.requestAsync().then((res) => {
-      machineItems.value = res.map((item) => toLockHolderRow(item))
-      machinesSubtitle.value = lockHoldersSubtitle(res)
-      currentMachinesPage.value = 1
+      lockHolderEntries.value = res
     }),
   )
 
@@ -98,6 +224,9 @@ onMounted(async () => {
       currentFunctionsPage.value = 1
     }),
   )
+
+  await loadOverview()
+  clock = setInterval(() => (now.value = Date.now()), 60_000)
 
   // The hub sends the number only when it changes, so the page reads it once. Read last, just before the live updates
   // below take over.
@@ -126,6 +255,7 @@ onMounted(async () => {
 const weekStats = computed(() => summarizeJobStatuses(getJobStatusesPastWeek.response.value))
 
 onUnmounted(() => {
+  if (clock) clearInterval(clock)
   TickerNotificationHub.stopReceiver(methodName.onReceiveThreadsActive)
   TickerNotificationHub.stopReceiver(methodName.onReceiveNextOccurrence)
   TickerNotificationHub.stopReceiver(methodName.onReceiveHostStatus)
@@ -143,13 +273,8 @@ const statuses: Ref<Array<{ name: string; count: number; percentage: string }>> 
   { name: 'Skipped', count: 0, percentage: '0' },
 ])
 
-const hasError = computed(
-  () =>
-    getOptions.response?.value?.lastHostExceptionMessage &&
-    getOptions.response.value.lastHostExceptionMessage !== '',
-)
-
 const warningMessage = ref(false)
+
 
 watch(
   () => activeThreads.value === getOptions.response.value?.maxConcurrency,
@@ -175,28 +300,6 @@ const seriesColors: { [key: string]: string } = {
   Cancelled: '#FFD700', // Gold/Yellow
   Skipped: '#BA68C8', // Medium Orchid (Purple)
 }
-
-const machineItems: Ref<Array<LockHolderRow>> = ref([])
-const machinesSubtitle = ref('')
-
-// Machines pagination
-const machinesPerPage = ref(10)
-const currentMachinesPage = ref(1)
-
-const totalMachinePages = computed(() =>
-  Math.max(1, Math.ceil(machineItems.value.length / machinesPerPage.value)),
-)
-
-const pagedMachineItems = computed(() => {
-  const start = (currentMachinesPage.value - 1) * machinesPerPage.value
-  const end = start + machinesPerPage.value
-  return machineItems.value.slice(start, end)
-})
-
-const currentMachineName = computed(() => getOptions.response.value?.currentMachine ?? '')
-
-const isCurrentMachine = (name: string) =>
-  !!name && !!currentMachineName.value && name === currentMachineName.value
 
 const tickerTaskPriority: { [key: number]: string } = {
   0: 'LongRunning',
@@ -272,128 +375,226 @@ const getVisiblePageNumbers = () => {
   <div class="dashboard-container">
     <!-- Content Section -->
     <div class="dashboard-content">
-      <!-- Key Metrics Grid -->
-      <div class="metrics-grid">
-        <!-- Next Execution Metric -->
-        <div class="metric-card primary-metric">
-          <div class="metric-icon">
-            <v-icon size="28" color="primary">mdi-clock-time-four-outline</v-icon>
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Dashboard</h1>
+          <p class="page-subtitle">What needs you now, what ran, and what comes next.</p>
+        </div>
+        <v-btn variant="tonal" color="primary" prepend-icon="mdi-refresh" :loading="overviewLoading" @click="loadOverview">
+          Refresh
+        </v-btn>
+      </div>
+
+      <!-- Needs attention -->
+      <section class="content-card attention-card" aria-labelledby="attention-title">
+        <div class="card-header">
+          <h2 id="attention-title" class="card-title">
+            <v-icon class="title-icon" :color="attention.length ? 'error' : 'success'">
+              {{ attention.length ? 'mdi-alert-circle' : 'mdi-check-circle' }}
+            </v-icon>
+            Needs attention
+          </h2>
+          <p v-if="attentionCounts.length" class="card-subtitle attention-summary">{{ attentionCounts.join(' · ') }}</p>
+        </div>
+        <div v-if="overviewLoading && attention.length === 0" class="skeleton-text attention-skeleton"></div>
+        <ul v-else-if="attention.length" id="attention-list" class="attention-list">
+          <li v-for="row in attentionShown" :key="row.key" :class="row.severity">
+            <v-icon size="20" :color="row.severity" class="attention-icon">
+              {{ row.severity === 'error' ? 'mdi-close-circle' : 'mdi-alert' }}
+            </v-icon>
+            <div class="attention-text">
+              <span class="attention-what">{{ row.what }}</span>
+              <span v-if="row.detail" class="attention-detail">{{ row.detail }}</span>
+            </div>
+            <router-link v-if="row.action" :to="row.action.to" class="attention-action">{{ row.action.text }}</router-link>
+          </li>
+        </ul>
+        <button
+          v-if="attention.length > ATTENTION_VISIBLE"
+          type="button"
+          class="fold-toggle"
+          aria-controls="attention-list"
+          :aria-expanded="attentionExpanded"
+          @click="attentionExpanded = !attentionExpanded"
+        >
+          <v-icon size="18">{{ attentionExpanded ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
+          {{ attentionExpanded ? 'Show less' : `Show ${attentionHidden} more` }}
+        </button>
+        <p v-else class="attention-none">
+          Nothing needs you now: no failed time ticker, no cron whose last run failed, no long run and no scheduler
+          error.
+        </p>
+      </section>
+
+      <!-- Timeline -->
+      <section class="content-card timeline-card" aria-labelledby="timeline-title">
+        <div class="card-header">
+          <h2 id="timeline-title" class="card-title">
+            <v-icon class="title-icon" color="primary">mdi-timeline-clock-outline</v-icon>
+            Run timeline
+          </h2>
+          <p class="card-subtitle">
+            What ran in the past {{ rangeText(timelineHours) }} and what is planned for the next
+            {{ rangeText(timelineHours) }}. Select a mark to open its job; a mark with a number holds several runs.
+          </p>
+          <v-btn-toggle
+            v-model="timelineHours"
+            mandatory
+            density="compact"
+            variant="outlined"
+            divided
+            class="range-toggle"
+            aria-label="How far the timeline reaches each way"
+          >
+            <v-btn v-for="r in TIMELINE_RANGES" :key="r.hours" :value="r.hours" size="small">{{ r.label }}</v-btn>
+          </v-btn-toggle>
+        </div>
+        <RunTimeline
+          :runs="runs"
+          :now="now"
+          :hours="timelineHours"
+          :time-zone="timeZoneStore.effectiveTimeZone"
+          :loading="overviewLoading"
+          :note="timelineNote"
+        />
+      </section>
+
+      <div class="overview-grid">
+        <!-- Past 7 days -->
+        <section class="content-card" aria-labelledby="week-title">
+          <div class="card-header">
+            <h2 id="week-title" class="card-title">
+              <v-icon class="title-icon" color="primary">mdi-chart-bar</v-icon>
+              Ended in the last 7 days
+            </h2>
+            <p class="card-subtitle">Time tickers and cron runs, by the time they ended.</p>
           </div>
-          <div class="metric-content">
-            <h3 class="metric-label">Next Execution</h3>
-            <p
-              class="metric-value primary-text"
-              v-if="getNextPlannedTicker.response.value !== undefined"
-            >
+          <div v-if="weekStats" class="kpis">
+            <div class="kpi kpi-done">
+              <span class="kpi-head"><v-icon size="16" color="success">mdi-check-circle</v-icon>Done</span>
+              <b>{{ weekStats.successful }}</b>
+              <span class="kpi-sub">{{ weekStats.successRate === null ? 'No run ended yet' : weekStats.successRate + '% of runs' }}</span>
+            </div>
+            <div class="kpi kpi-failed">
+              <span class="kpi-head"><v-icon size="16" color="error">mdi-close-circle</v-icon>Failed</span>
+              <b>{{ weekStats.failed }}</b>
+              <span class="kpi-sub">
+                <router-link v-if="weekStats.failed" to="/time-tickers?status=Failed">Show failed time tickers</router-link>
+                <template v-else>None</template>
+              </span>
+            </div>
+            <div class="kpi kpi-cancelled">
+              <span class="kpi-head"><v-icon size="16" color="warning">mdi-cancel</v-icon>Cancelled</span>
+              <b>{{ weekStats.cancelled }}</b>
+              <span class="kpi-sub">{{ weekStats.finalJobs }} runs ended in all</span>
+            </div>
+          </div>
+          <div v-else class="skeleton-text attention-skeleton"></div>
+        </section>
+
+        <!-- Right now -->
+        <section class="content-card" aria-labelledby="now-title">
+          <div class="card-header">
+            <h2 id="now-title" class="card-title">
+              <v-icon class="title-icon" color="primary">mdi-pulse</v-icon>
+              Right now
+            </h2>
+            <p class="card-subtitle">On this node, {{ getOptions.response.value?.currentMachine || '…' }}.</p>
+          </div>
+          <dl class="kv">
+            <dt>Next job</dt>
+            <dd>
               {{
-                dashboardStore.displayNextOccurrence === 'Not Scheduled' ||
-                dashboardStore.displayNextOccurrence == undefined
-                  ? 'Not Scheduled'
+                dashboardStore.displayNextOccurrence === 'Not Scheduled' || dashboardStore.displayNextOccurrence == undefined
+                  ? 'Nothing planned'
                   : formatDate(dashboardStore.displayNextOccurrence, true, timeZoneStore.effectiveTimeZone)
               }}
-            </p>
-            <div v-else class="skeleton-text metric-value-skeleton"></div>
-          </div>
-        </div>
-
-        <!-- Max Concurrency Metric -->
-        <div class="metric-card info-metric">
-          <div class="metric-icon">
-            <v-icon size="28" color="info">mdi-cog-sync-outline</v-icon>
-          </div>
-          <div class="metric-content">
-            <h3 class="metric-label">Max Concurrency</h3>
-            <p class="metric-value info-text" v-if="getOptions.response.value !== undefined">
-              {{ getOptions.response.value?.maxConcurrency || 0 }}
-            </p>
-            <div v-else class="skeleton-text metric-value-skeleton"></div>
-          </div>
-        </div>
-
-        <!-- Active Threads Metric -->
-        <div class="metric-card" :class="warningMessage ? 'warning-metric' : 'success-metric'">
-          <div class="metric-icon">
-            <v-icon size="28" :color="warningMessage ? 'warning' : 'success'">
-              {{ warningMessage ? 'mdi-alert-circle-outline' : 'mdi-pulse' }}
-            </v-icon>
-          </div>
-          <div class="metric-content">
-            <h3 class="metric-label">Active Threads</h3>
-            <p class="metric-value" :class="warningMessage ? 'warning-text' : 'success-text'">
-              {{ activeThreads }}
-            </p>
-          </div>
-        </div>
-
-        <!-- Success Rate Metric -->
-        <div class="metric-card success-metric">
-          <div class="metric-icon">
-            <v-icon size="28" color="success">mdi-chart-line-variant</v-icon>
-          </div>
-          <div class="metric-content">
-            <h3 class="metric-label">Success Rate</h3>
-            <p class="metric-value success-text" v-if="weekStats">
-              {{ weekStats.successRate === null ? '—' : weekStats.successRate + '%' }}
-            </p>
-            <div v-else class="skeleton-text metric-value-skeleton"></div>
-          </div>
-        </div>
+            </dd>
+            <dt>Workers busy</dt>
+            <dd :class="{ 'warn-text': allWorkersBusy }">
+              {{ activeThreads }} of {{ getOptions.response.value?.maxConcurrency ?? '…' }}
+            </dd>
+            <dt>Waiting to start</dt>
+            <dd>
+              {{ waiting.idle }} planned, {{ waiting.queued }} queued
+              <span class="muted">· {{ enabledCrons }} of {{ crons.length }} crons enabled</span>
+            </dd>
+            <dt>Scheduler</dt>
+            <dd>
+              <span v-if="getTickerHostStatus.response.value?.isRunning === false" class="warn-text">Stopped</span>
+              <span v-else>Running</span>
+            </dd>
+            <dt>Last scheduler error</dt>
+            <dd :class="{ 'error-text': !!getOptions.response.value?.lastHostExceptionMessage }">
+              {{ getOptions.response.value?.lastHostExceptionMessage || 'None' }}
+            </dd>
+          </dl>
+        </section>
       </div>
 
-      <!-- Statistics Section -->
-      <div class="stats-section">
-        <h2 class="section-title">
-          <v-icon class="section-icon" color="primary">mdi-chart-bar</v-icon>
-          Job Statistics (Past 7 Days)
-        </h2>
-
-        <div class="stats-grid">
-          <div class="stat-card success-stat">
-            <div class="stat-header">
-              <v-icon color="success" size="20">mdi-check-circle</v-icon>
-              <span class="stat-title">Successful</span>
-            </div>
-            <div class="stat-number success-number" v-if="weekStats">
-              {{ weekStats.successful }}
-            </div>
-            <div v-else class="skeleton-text stat-number-skeleton"></div>
-            <div class="stat-trend">
-              <v-icon size="14" color="success">mdi-trending-up</v-icon>
-              <span class="trend-text">Jobs completed</span>
-            </div>
-          </div>
-
-          <div class="stat-card error-stat">
-            <div class="stat-header">
-              <v-icon color="error" size="20">mdi-close-circle</v-icon>
-              <span class="stat-title">Failed</span>
-            </div>
-            <div class="stat-number error-number" v-if="weekStats">
-              {{ weekStats.failed }}
-            </div>
-            <div v-else class="skeleton-text stat-number-skeleton"></div>
-            <div class="stat-trend">
-              <v-icon size="14" color="error">mdi-trending-down</v-icon>
-              <span class="trend-text">Jobs failed</span>
-            </div>
-          </div>
-
-          <div class="stat-card info-stat">
-            <div class="stat-header">
-              <v-icon color="info" size="20">mdi-information</v-icon>
-              <span class="stat-title">Final Jobs</span>
-            </div>
-            <div class="stat-number info-number" v-if="weekStats">
-              {{ weekStats.finalJobs }}
-            </div>
-            <div v-else class="skeleton-text stat-number-skeleton"></div>
-            <div class="stat-trend">
-              <v-icon size="14" color="info">mdi-chart-line</v-icon>
-              <span class="trend-text">Final job states</span>
-            </div>
-          </div>
+      <!-- Nodes -->
+      <section class="content-card nodes-card" aria-labelledby="nodes-title">
+        <div class="card-header">
+          <h2 id="nodes-title" class="card-title">
+            <v-icon class="title-icon" color="primary">mdi-server-network</v-icon>
+            Nodes
+          </h2>
+          <p class="card-subtitle">
+            The nodes known by the jobs they locked.
+            {{ heartbeatKnown ? 'Heartbeats come from Redis.' : 'Without Redis there is no heartbeat: the last lock shows the last activity.' }}
+          </p>
         </div>
-      </div>
+        <div class="nodes-table-wrap">
+          <table class="nodes-table">
+            <thead>
+              <tr>
+                <th scope="col">Node</th>
+                <th scope="col">State</th>
+                <th scope="col">Last lock</th>
+                <th v-if="heartbeatKnown" scope="col">Heartbeat</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="n in nodesShown" :key="n.name" :class="{ 'node-idle': nodeSplit.folded.includes(n) }">
+                <th scope="row">
+                  {{ n.name }} <span v-if="n.isThis" class="this-node">this node</span>
+                </th>
+                <td>
+                  <span class="node-state" :class="n.state.toLowerCase()">
+                    <v-icon size="14">{{
+                      n.state === 'Running' ? 'mdi-play-circle' : n.state === 'Stopped' ? 'mdi-stop-circle' : 'mdi-pause-circle-outline'
+                    }}</v-icon>
+                    {{ n.stateText }}
+                  </span>
+                </td>
+                <td>{{ n.lastLock }}</td>
+                <td v-if="heartbeatKnown">
+                  <span :class="n.heartbeat === 'no' ? 'error-text' : n.heartbeat === 'yes' ? 'ok-text' : 'muted'">
+                    {{ n.heartbeat === 'yes' ? 'Alive' : n.heartbeat === 'no' ? 'No heartbeat' : 'Unknown' }}
+                  </span>
+                </td>
+              </tr>
+              <tr v-if="nodes.length === 0">
+                <td colspan="4" class="muted">No node has locked a job yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <button
+          v-if="nodeSplit.folded.length"
+          type="button"
+          class="fold-toggle"
+          :aria-expanded="idleNodesOpen"
+          @click="idleNodesOpen = !idleNodesOpen"
+        >
+          <v-icon size="18">{{ idleNodesOpen ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
+          {{
+            idleNodesOpen
+              ? 'Hide the idle nodes'
+              : `Show ${nodeSplit.folded.length} idle ${nodeSplit.folded.length === 1 ? 'node' : 'nodes'}`
+          }}
+        </button>
+      </section>
 
       <!-- Main Content Grid -->
       <div class="content-grid">
@@ -498,130 +699,6 @@ const getVisiblePageNumbers = () => {
         </div>
       </div>
 
-      <!-- Bottom Section -->
-      <div class="bottom-grid">
-        <!-- Machines -->
-        <div class="content-card machines-card">
-          <div class="card-header">
-            <h2 class="card-title">
-              <v-icon class="title-icon" color="primary">mdi-server-network</v-icon>
-              Lock holders
-            </h2>
-            <p class="card-subtitle">{{ machinesSubtitle }}</p>
-          </div>
-
-          <div class="machines-list">
-            <template v-if="machineItems.length > 0">
-              <div
-                v-for="machine in pagedMachineItems"
-                :key="machine.machine"
-                class="machine-item"
-                :class="{ 'machine-item-current': isCurrentMachine(machine.machine) }"
-              >
-                <div class="machine-info">
-                  <span class="machine-name">
-                    {{ machine.machine }}
-                    <span
-                      v-if="isCurrentMachine(machine.machine)"
-                      class="machine-current-pill"
-                    >
-                      Current
-                    </span>
-                  </span>
-                  <span class="machine-jobs">{{ machine.locked }}</span>
-                </div>
-              </div>
-
-              <div class="machines-pagination" v-if="totalMachinePages > 1">
-                <v-btn
-                  size="x-small"
-                  variant="text"
-                  icon="mdi-chevron-left"
-                  :disabled="currentMachinesPage <= 1"
-                  @click="currentMachinesPage = Math.max(1, currentMachinesPage - 1)"
-                />
-                <span class="machines-page-label">
-                  Page {{ currentMachinesPage }} / {{ totalMachinePages }}
-                </span>
-                <v-btn
-                  size="x-small"
-                  variant="text"
-                  icon="mdi-chevron-right"
-                  :disabled="currentMachinesPage >= totalMachinePages"
-                  @click="currentMachinesPage = Math.min(totalMachinePages, currentMachinesPage + 1)"
-                />
-              </div>
-            </template>
-            <!-- Loaded, and no node has locked a job yet: say so instead of showing the loading placeholder. -->
-            <template v-else-if="getMachineJobs.response.value">
-              <div class="machine-item">
-                <div class="machine-info">
-                  <span class="machine-jobs">No node has locked a job yet. A node is listed here once it locks one.</span>
-                </div>
-              </div>
-            </template>
-            <template v-else>
-              <div v-for="i in 3" :key="i" class="machine-item">
-                <div class="machine-indicator">
-                  <div class="skeleton-circle machine-dot-skeleton"></div>
-                </div>
-                <div class="machine-info">
-                  <div class="skeleton-text machine-name-skeleton"></div>
-                  <div class="skeleton-text machine-jobs-skeleton"></div>
-                </div>
-              </div>
-            </template>
-          </div>
-        </div>
-
-        <!-- System Alerts -->
-        <div class="content-card alerts-card">
-          <div class="card-header">
-            <h2 class="card-title">
-              <v-icon class="title-icon" color="primary">mdi-bell-ring</v-icon>
-              System Alerts
-            </h2>
-            <p class="card-subtitle">Real-time system notifications</p>
-          </div>
-
-          <div class="alerts-container">
-            <div v-if="hasError" class="alert alert-error">
-              <div class="alert-icon">
-                <v-icon color="error">mdi-alert-circle</v-icon>
-              </div>
-              <div class="alert-content">
-                <h4 class="alert-title">System Error Detected</h4>
-                <p class="alert-message">
-                  {{ getOptions.response.value?.lastHostExceptionMessage }}
-                </p>
-              </div>
-            </div>
-
-            <div v-else-if="warningMessage" class="alert alert-warning">
-              <div class="alert-icon">
-                <v-icon color="warning">mdi-alert</v-icon>
-              </div>
-              <div class="alert-content">
-                <h4 class="alert-title">High Thread Usage</h4>
-                <p class="alert-message">
-                  All worker threads are currently active. Consider optimizing task execution or
-                  increasing concurrency limits.
-                </p>
-              </div>
-            </div>
-
-            <div v-else class="alert alert-success">
-              <div class="alert-icon">
-                <v-icon color="success">mdi-check-circle</v-icon>
-              </div>
-              <div class="alert-content">
-                <h4 class="alert-title">System Operating Normally</h4>
-                <p class="alert-message">All systems are functioning within normal parameters.</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
     </div>
   </div>
 </template>
@@ -1016,10 +1093,12 @@ const getVisiblePageNumbers = () => {
 }
 
 /* Bottom Grid */
-.bottom-grid {
+.attention-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 3fr 2fr;
   gap: 20px;
+  margin-bottom: 32px;
+  align-items: start;
 }
 
 /* Machines */
@@ -1130,6 +1209,300 @@ const getVisiblePageNumbers = () => {
   color: #bdbdbd;
   margin: 0;
   line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.alert-content {
+  min-width: 0;
+}
+
+.alert-links {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 6px 0 0;
+  padding: 0;
+  font-size: 0.8rem;
+}
+
+.alert-links a {
+  color: #64b5f6;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.alert-links a:hover,
+.alert-links a:focus-visible {
+  color: #90caf9;
+}
+
+/* Overview */
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.page-title {
+  font-size: 1.6rem;
+  font-weight: 700;
+  color: #e0e0e0;
+  margin: 0;
+}
+.page-subtitle {
+  margin: 4px 0 0;
+  color: #bdbdbd;
+  font-size: 0.9rem;
+}
+.attention-card,
+.timeline-card,
+.nodes-card {
+  margin-bottom: 20px;
+}
+.attention-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.attention-list li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border-left: 3px solid;
+}
+.attention-list li.error {
+  background: rgba(244, 67, 54, 0.1);
+  border-left-color: #f44336;
+}
+.attention-list li.warning {
+  background: rgba(255, 183, 77, 0.1);
+  border-left-color: #ffb74d;
+}
+.attention-icon {
+  margin-top: 1px;
+}
+.attention-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.attention-what {
+  font-weight: 700;
+  color: #e0e0e0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.attention-detail {
+  color: #bdbdbd;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+.attention-action {
+  align-self: center;
+  white-space: nowrap;
+  color: #64b5f6;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.attention-action:hover,
+.attention-action:focus-visible {
+  color: #90caf9;
+}
+.attention-summary {
+  color: #ef9a9a;
+}
+/* Opens the rows a card folds away */
+.fold-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 12px;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: none;
+  color: #90caf9;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.fold-toggle:hover {
+  background: rgba(144, 202, 249, 0.08);
+}
+.fold-toggle:focus-visible {
+  outline: 2px solid #64b5f6;
+  outline-offset: 2px;
+}
+.node-idle th,
+.node-idle td {
+  color: #bdbdbd !important;
+}
+.attention-none {
+  margin: 0;
+  color: #bdbdbd;
+  font-size: 0.9rem;
+}
+.attention-skeleton {
+  height: 56px;
+}
+.overview-grid {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+  gap: 20px;
+  margin-bottom: 20px;
+}
+.overview-grid > * {
+  min-width: 0;
+}
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+}
+.kpi {
+  display: grid;
+  gap: 4px;
+  padding: 14px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border-top: 3px solid;
+}
+.kpi-done {
+  border-top-color: #4caf50;
+}
+.kpi-failed {
+  border-top-color: #f44336;
+}
+.kpi-cancelled {
+  border-top-color: #ffb74d;
+}
+.kpi-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #bdbdbd;
+}
+.kpi b {
+  font-size: 1.8rem;
+  color: #e0e0e0;
+  line-height: 1.1;
+}
+.kpi-sub {
+  font-size: 0.78rem;
+  color: #9e9e9e;
+}
+.kpi-sub a {
+  color: #64b5f6;
+}
+.kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 16px;
+  margin: 0;
+  font-size: 0.88rem;
+}
+.kv dt {
+  color: #9e9e9e;
+}
+.kv dd {
+  margin: 0;
+  color: #e0e0e0;
+  overflow-wrap: anywhere;
+}
+.muted {
+  color: #9e9e9e;
+}
+.warn-text {
+  color: #ffb74d;
+}
+.error-text {
+  color: #ef9a9a;
+}
+.ok-text {
+  color: #81c784;
+}
+.nodes-table-wrap {
+  overflow-x: auto;
+}
+.nodes-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+.nodes-table th,
+.nodes-table td {
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  color: #e0e0e0;
+}
+.nodes-table thead th {
+  color: #9e9e9e;
+  font-weight: 600;
+  font-size: 0.8rem;
+}
+.nodes-table tbody th {
+  font-weight: 600;
+}
+.this-node {
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: rgba(100, 181, 246, 0.15);
+  color: #90caf9;
+}
+.node-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.node-state.running {
+  color: #81c784;
+}
+.node-state.idle {
+  color: #bdbdbd;
+}
+.node-state.stopped {
+  color: #ffb74d;
+}
+
+/* The range toggle sits at the end of the timeline header */
+.timeline-card .card-header {
+  position: relative;
+}
+.range-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+@media (max-width: 768px) {
+  /* On a phone the six ranges share the full width instead of scrolling */
+  .range-toggle {
+    position: static;
+    margin-top: 8px;
+    width: 100%;
+    overflow: visible;
+  }
+  .range-toggle :deep(.v-btn) {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 2px;
+  }
 }
 
 /* Responsive Design */
@@ -1146,7 +1519,8 @@ const getVisiblePageNumbers = () => {
     grid-template-columns: 1fr;
   }
 
-  .bottom-grid {
+  .attention-grid,
+  .overview-grid {
     grid-template-columns: 1fr;
   }
 
@@ -1158,6 +1532,15 @@ const getVisiblePageNumbers = () => {
 }
 
 @media (max-width: 768px) {
+  .attention-list li {
+    grid-template-columns: auto 1fr;
+  }
+
+  .attention-action {
+    grid-column: 2;
+    justify-self: start;
+  }
+
   .header-content {
     flex-direction: column;
     align-items: stretch;
@@ -1545,7 +1928,7 @@ const getVisiblePageNumbers = () => {
 }
 
 .content-grid > *,
-.bottom-grid > * {
+.attention-grid > * {
   min-width: 0;
 }
 

@@ -19,8 +19,19 @@ import { timeTickerMenuActions } from '@/utilities/rowActions'
 import { useAlert } from '@/composables/useAlert'
 import { useRoute, useRouter } from 'vue-router'
 import TimeTickerDetailPanel from '@/components/timetickerComponents/TimeTickerDetailPanel.vue'
+import { findPath } from '@/utilities/chainFlow'
+import TimeWindowPicker from '@/components/common/TimeWindowPicker.vue'
+import { isWindowSet, windowRange, type TimeWindow } from '@/utilities/timeWindow'
 import { useDisplay } from 'vuetify'
-import { columnsBesidePanel, findJob, jobIdFromQuery, PANEL_BESIDE_LIST_MIN_WIDTH, queryWithJob } from '@/utilities/jobDetail'
+import {
+  columnsBesidePanel,
+  findJob,
+  jobIdFromQuery,
+  PANEL_BESIDE_LIST_MIN_WIDTH,
+  queryWithJob,
+  queryWithStatus,
+  statusFromQuery,
+} from '@/utilities/jobDetail'
 import VChart, { THEME_KEY } from 'vue-echarts'
 import { runInitialLoad } from '@/utilities/initialLoad'
 import { countFailedBelow, isPartiallyDone } from '@/utilities/partialOutcome'
@@ -77,7 +88,21 @@ const expandedParents = ref(new Set<string>())
 // Server-side filters: input is staged, only the active term is sent to the API.
 const filterSearchInput = ref<string | null>('')
 const filterSearchActive = ref('')
-const filterStatus = ref<string | null>(null)
+// The status filter starts from the page address (?status=), so a link from the home page opens the list filtered.
+const filterStatus = ref<string | null>(statusFromQuery(useRoute().query.status))
+// The planned-time window of the list; a ready range is counted from the moment the list loads.
+const timeWindow = ref<TimeWindow>({ key: 'any' })
+const setWindow = async (value: TimeWindow) => {
+  timeWindow.value = value
+  currentPage.value = 1
+  clearSelection()
+  await loadPageData()
+}
+// The address follows the filter, so a reload or Back shows the same list.
+const showStatusInAddress = () => {
+  const current = statusFromQuery(route.query.status)
+  if (current !== filterStatus.value) router.replace({ query: queryWithStatus(route.query, filterStatus.value) })
+}
 
 const selectedItems = ref(new Set<string>())
 
@@ -185,6 +210,7 @@ const loadPageData = async () => {
       pageSize.value,
       filterStatus.value ?? undefined,
       filterSearchActive.value || undefined,
+      windowRange(timeWindow.value),
     )
     if (response) {
       totalCount.value = response.totalCount || 0
@@ -216,6 +242,7 @@ const handlePageSizeChange = async (size: number) => {
 }
 
 const applyFilters = async () => {
+  showStatusInAddress()
   filterSearchActive.value = (filterSearchInput.value ?? '').trim()
   currentPage.value = 1
   clearSelection()
@@ -236,6 +263,8 @@ const clearFilters = async () => {
   filterSearchInput.value = ''
   filterSearchActive.value = ''
   filterStatus.value = null
+  timeWindow.value = { key: 'any' }
+  showStatusInAddress()
   currentPage.value = 1
   clearSelection()
   await loadPageData()
@@ -501,9 +530,9 @@ const headersWithSelection = computed(() => {
     { title: 'Status', key: 'status', sortable: true, visibility: true },
     { title: 'Request Type', key: 'RequestType', sortable: false, visibility: true },
     { title: 'Description', key: 'description', sortable: true, visibility: true },
-    { title: 'Execution Time', key: 'executionTimeFormatted', sortable: true, visibility: true },
-    { title: 'Executed At', key: 'executedAt', sortable: false, visibility: true },
-    { title: 'Duration', key: 'durationText', sortable: false, visibility: true, align: 'end' as const },
+    { title: 'Execution Time', key: 'executionTimeFormatted', sortable: true, visibility: true, cellProps: { class: 'cell-nowrap' } },
+    { title: 'Executed At', key: 'executedAt', sortable: false, visibility: true, cellProps: { class: 'cell-nowrap' } },
+    { title: 'Duration', key: 'durationText', sortable: false, visibility: true, align: 'end' as const, cellProps: { class: 'cell-nowrap' } },
     { title: 'Lock Holder', key: 'lockHolder', sortable: false, visibility: true },
     { title: 'Retry Status', key: 'retryIntervals', sortable: false, visibility: true },
     { title: 'Actions', key: 'actions', sortable: false, visibility: true },
@@ -823,6 +852,8 @@ const route = useRoute()
 const router = useRouter()
 const openJobId = computed(() => jobIdFromQuery(route.query.id))
 const openFound = computed(() => findJob(getTimeTickersPaginated.response.value?.items, openJobId.value))
+// The first job of the open job's chain, so the panel can draw the whole chain around it.
+const openChainRoot = computed(() => findPath(getTimeTickersPaginated.response.value?.items, openJobId.value)?.[0] ?? null)
 const { width: windowWidth } = useDisplay()
 const panelBesideList = computed(() => openJobId.value !== null && windowWidth.value >= PANEL_BESIDE_LIST_MIN_WIDTH)
 
@@ -863,66 +894,6 @@ const canBeForceDeleted = ref<string[]>([])
   <div class="time-ticker-dashboard">
     <!-- Content Section -->
     <div class="dashboard-content">
-      <!-- Analytics Section -->
-      <div class="content-card analytics-overview">
-        <!-- Chart Toggle Switch - Vertical Edge Design -->
-        <div class="chart-toggle-vertical">
-          <div class="chart-switch-vertical">
-            <div class="toggle-label">Charts</div>
-            <v-btn
-              :color="activeChart === 'line' ? 'primary' : 'default'"
-              variant="elevated"
-              density="compact"
-              class="chart-btn-vertical"
-              @click="activeChart = 'line'"
-            >
-              <v-icon class="mr-1 chart-icon">mdi-chart-line</v-icon>
-              <span class="btn-text">Time</span>
-            </v-btn>
-            <v-btn
-              :color="activeChart === 'pie' ? 'primary' : 'default'"
-              variant="elevated"
-              density="compact"
-              class="chart-btn-vertical"
-              @click="activeChart = 'pie'"
-            >
-              <v-icon class="mr-1 chart-icon">mdi-chart-pie</v-icon>
-              <span class="btn-text">Status</span>
-            </v-btn>
-          </div>
-        </div>
-
-        <!-- Time Series Analysis Chart -->
-        <div v-if="activeChart === 'line'" class="chart-section">
-          <div class="chart-wrapper">
-            <v-chart
-              v-if="chartsReady"
-              class="chart-compact"
-              :option="lineChartOption"
-              :key="`chart-${chartKey}`"
-              :loading="chartLoading"
-              autoresize
-            />
-            <div v-else class="chart-compact"></div>
-          </div>
-        </div>
-
-        <!-- Status Distribution Pie Chart -->
-        <div v-if="activeChart === 'pie'" class="chart-section">
-          <div class="chart-wrapper">
-            <v-chart
-              v-if="chartsReady"
-              class="chart-compact"
-              :option="pieChartOption"
-              :key="`pie-${pieChartKey}`"
-              :loading="chartLoading"
-              autoresize
-            />
-            <div v-else class="chart-compact"></div>
-          </div>
-        </div>
-      </div>
-
       <!-- Operations Table Section -->
       <div class="table-section">
         <div class="section-header">
@@ -1040,6 +1011,8 @@ const canBeForceDeleted = ref<string[]>([])
                 @update:modelValue="applyFilters"
               ></v-select>
 
+              <TimeWindowPicker :model-value="timeWindow" @update:model-value="setWindow" />
+
               <v-btn
                 size="small"
                 variant="tonal"
@@ -1052,7 +1025,7 @@ const canBeForceDeleted = ref<string[]>([])
               </v-btn>
 
               <v-btn
-                v-if="filterSearchActive || filterStatus"
+                v-if="filterSearchActive || filterStatus || isWindowSet(timeWindow)"
                 size="small"
                 variant="text"
                 prepend-icon="mdi-close"
@@ -1518,6 +1491,66 @@ const canBeForceDeleted = ref<string[]>([])
           />
         </div>
       </div>
+
+      <!-- Analytics Section -->
+      <div class="content-card analytics-overview">
+        <!-- Chart Toggle Switch - Vertical Edge Design -->
+        <div class="chart-toggle-vertical">
+          <div class="chart-switch-vertical">
+            <div class="toggle-label">Charts</div>
+            <v-btn
+              :color="activeChart === 'line' ? 'primary' : 'default'"
+              variant="elevated"
+              density="compact"
+              class="chart-btn-vertical"
+              @click="activeChart = 'line'"
+            >
+              <v-icon class="mr-1 chart-icon">mdi-chart-line</v-icon>
+              <span class="btn-text">Time</span>
+            </v-btn>
+            <v-btn
+              :color="activeChart === 'pie' ? 'primary' : 'default'"
+              variant="elevated"
+              density="compact"
+              class="chart-btn-vertical"
+              @click="activeChart = 'pie'"
+            >
+              <v-icon class="mr-1 chart-icon">mdi-chart-pie</v-icon>
+              <span class="btn-text">Status</span>
+            </v-btn>
+          </div>
+        </div>
+
+        <!-- Time Series Analysis Chart -->
+        <div v-if="activeChart === 'line'" class="chart-section">
+          <div class="chart-wrapper">
+            <v-chart
+              v-if="chartsReady"
+              class="chart-compact"
+              :option="lineChartOption"
+              :key="`chart-${chartKey}`"
+              :loading="chartLoading"
+              autoresize
+            />
+            <div v-else class="chart-compact"></div>
+          </div>
+        </div>
+
+        <!-- Status Distribution Pie Chart -->
+        <div v-if="activeChart === 'pie'" class="chart-section">
+          <div class="chart-wrapper">
+            <v-chart
+              v-if="chartsReady"
+              class="chart-compact"
+              :option="pieChartOption"
+              :key="`pie-${pieChartKey}`"
+              :loading="chartLoading"
+              autoresize
+            />
+            <div v-else class="chart-compact"></div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <confirmDialog.Component
@@ -1563,6 +1596,7 @@ const canBeForceDeleted = ref<string[]>([])
       :job-id="openJobId"
       :job="openFound?.job ?? null"
       :parent="openFound?.parent ?? null"
+      :chain-root="openChainRoot"
       :time-zone="timeZoneStore.effectiveTimeZone"
       :status-color="chipColor"
       :status-label="statusLabel"
@@ -1601,6 +1635,9 @@ const canBeForceDeleted = ref<string[]>([])
   position: relative;
   min-height: 36px;
   padding: 4px 0;
+  /* The name sits in the middle of the row, level with the status and the other cells */
+  display: flex;
+  align-items: center;
 }
 
 .tree-structure {
@@ -2203,11 +2240,19 @@ const canBeForceDeleted = ref<string[]>([])
 }
 
 :deep(.enhanced-table .v-data-table__td) {
-  padding: 4px 6px !important;
+  /* The same cell size as the Cron Tickers list, so both lists read alike */
+  padding: 8px 12px !important;
   font-size: 0.875rem;
-  line-height: 1.2;
-  min-height: 64px;
-  height: 64px;
+  line-height: 1.3;
+  height: 52px;
+}
+:deep(.enhanced-table thead th) {
+  padding: 10px 12px !important;
+}
+/* Short values (times, durations) stay on one line instead of breaking inside a word */
+:deep(.enhanced-table tbody td.cell-nowrap) {
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
 
 /* Let cell contents wrap, so the table fits its container instead of scrolling sideways.
@@ -2272,6 +2317,12 @@ const canBeForceDeleted = ref<string[]>([])
   height: 20px !important;
   min-height: 20px !important;
   padding: 0 6px !important;
+}
+/* The status in the list: the size of the chips on the Cron Tickers list */
+:deep(.enhanced-table .v-chip.status-chip) {
+  height: 24px !important;
+  font-size: 0.75rem !important;
+  padding: 0 10px !important;
 }
 
 :deep(.status-chip .v-chip__content) {
@@ -2829,5 +2880,8 @@ const canBeForceDeleted = ref<string[]>([])
 }
 :deep(tbody tr) {
   cursor: pointer;
+}
+.table-section {
+  margin-bottom: 24px;
 }
 </style>

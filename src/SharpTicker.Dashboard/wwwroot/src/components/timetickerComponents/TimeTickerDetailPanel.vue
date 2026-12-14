@@ -9,8 +9,9 @@ import { tickerService } from '@/http/services/tickerService'
 import { checkJson } from '@/utilities/jsonText'
 import { copyText } from '@/utilities/clipboard'
 import { formatDate } from '@/utilities/dateTimeParser'
-import { runConditionLabel } from '@/utilities/runConditions'
-import { attemptText, PANEL_BESIDE_LIST_MIN_WIDTH } from '@/utilities/jobDetail'
+import StatusBadge from '@/components/common/StatusBadge.vue'
+import { chainPosition, chainRows, type Relation } from '@/utilities/chainFlow'
+import { attemptText, exceptionParts, PANEL_BESIDE_LIST_MIN_WIDTH } from '@/utilities/jobDetail'
 import { Status } from '@/http/services/types/base/baseHttpResponse.types'
 
 const props = defineProps<{
@@ -19,6 +20,8 @@ const props = defineProps<{
   jobId: string | null
   job: GetTimeTickerResponse | null
   parent: GetTimeTickerResponse | null
+  /** The first job of the chain the job belongs to; the job itself when it has no parent. */
+  chainRoot: GetTimeTickerResponse | null
   timeZone?: string
   statusColor: (job: GetTimeTickerResponse) => string
   statusLabel: (job: GetTimeTickerResponse) => string
@@ -143,12 +146,22 @@ const isSkipped = computed(() => props.job?.status === Status[Status.Skipped] ||
 const message = computed(() => {
   if (!props.job) return null
   if (isSkipped.value && props.job.skippedReason) {
-    return { title: 'Why it was skipped', text: props.job.skippedReason, error: false }
+    return { title: 'Why it was skipped', text: props.job.skippedReason, stackTrace: null, error: false }
   }
-  if (props.job.exceptionMessage) return { title: 'Error', text: props.job.exceptionMessage, error: true }
+  // The scheduler stores the error as JSON (message and the top stack frame): the message is shown, the frame folded.
+  const parts = exceptionParts(props.job.exceptionMessage)
+  if (parts) return { title: 'Error', text: parts.message, stackTrace: parts.stackTrace, error: true }
   return null
 })
-const children = computed(() => props.job?.children ?? [])
+// The whole chain, first job first, with the open job marked and each step's condition in words.
+const chain = computed(() => chainRows(props.chainRoot ?? props.job, props.job?.id ?? null))
+const position = computed(() => chainPosition(chain.value))
+const RELATION_TEXT: Record<Relation, string> = {
+  before: 'Runs before this job',
+  current: 'This job',
+  after: 'Runs after this job',
+  side: 'Other branch',
+}
 </script>
 
 <template>
@@ -245,6 +258,10 @@ const children = computed(() => props.job?.children ?? [])
         <div v-if="message" class="panel-section">
           <h3 class="section-title">{{ message.title }}</h3>
           <pre class="message" :class="{ error: message.error }">{{ message.text }}</pre>
+          <details v-if="message.stackTrace" class="stack">
+            <summary>Stack trace</summary>
+            <pre class="json">{{ message.stackTrace }}</pre>
+          </details>
         </div>
 
         <!-- Times, attempts, lock -->
@@ -274,21 +291,43 @@ const children = computed(() => props.job?.children ?? [])
           </dl>
         </div>
 
-        <!-- Chain: the job above and the jobs below -->
-        <div v-if="parent || children.length" class="panel-section">
-          <h3 class="section-title">Chain</h3>
-          <div v-if="parent" class="chain-row">
-            <span class="muted">Runs after</span>
-            <button type="button" class="link" @click="emit('open-job', parent.id)">{{ parent.function }}</button>
-            <span class="muted">· {{ runConditionLabel(job.runCondition ?? job.batchRunCondition) }}</span>
-          </div>
-          <ul v-if="children.length" class="chain-list">
-            <li v-for="child in children" :key="child.id">
-              <button type="button" class="link" @click="emit('open-job', child.id)">{{ child.function }}</button>
-              <span class="muted">{{ runConditionLabel(child.runCondition ?? child.batchRunCondition) }}</span>
-              <span class="child-status" :style="{ color: statusColor(child) }">{{ statusLabel(child) }}</span>
+        <!-- Chain: the whole tree, with what runs before and after this job -->
+        <div v-if="position" class="panel-section">
+          <h3 class="section-title">
+            Chain
+            <span class="muted">
+              · step {{ position.step }}, {{ position.total }} jobs in all · {{ position.before }} before,
+              {{ position.after }} after
+            </span>
+          </h3>
+          <ol class="chain-tree" aria-label="Jobs of the chain, first job first">
+            <li
+              v-for="row in chain"
+              :key="row.job.id"
+              :class="['chain-step', `is-${row.relation}`]"
+              :style="{ '--depth': row.depth }"
+              :aria-current="row.relation === 'current' ? 'step' : undefined"
+            >
+              <span class="chain-rail" aria-hidden="true">
+                <span class="chain-dot" :style="{ background: statusColor(row.job as GetTimeTickerResponse) }"></span>
+              </span>
+              <div class="chain-body">
+                <div class="chain-head">
+                  <span v-if="row.relation === 'current'" class="chain-name">{{ row.job.function }}</span>
+                  <button v-else type="button" class="link chain-name" @click="emit('open-job', row.job.id)">
+                    {{ row.job.function }}
+                  </button>
+                  <StatusBadge class="chain-status" :status="row.job.status" />
+                </div>
+                <div v-if="row.job.description" class="chain-desc">{{ row.job.description }}</div>
+                <div class="chain-meta">
+                  <span class="chain-tag">{{ RELATION_TEXT[row.relation] }}</span>
+                  <span v-if="row.condition"> · {{ row.condition }}</span>
+                </div>
+                <div v-if="row.note" class="chain-note">{{ row.note }}</div>
+              </div>
             </li>
-          </ul>
+          </ol>
         </div>
 
         <!-- Request -->
@@ -409,32 +448,95 @@ const children = computed(() => props.job?.children ?? [])
   border-color: rgba(244, 67, 54, 0.4);
   background: rgba(244, 67, 54, 0.08);
 }
-.chain-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: baseline;
-  font-size: 0.875rem;
-  margin-bottom: 8px;
+.stack {
+  margin-top: 8px;
+  font-size: 0.8rem;
 }
-.chain-list {
+.stack summary {
+  cursor: pointer;
+  color: #bdbdbd;
+  margin-bottom: 6px;
+}
+.chain-tree {
   list-style: none;
   padding: 0;
   margin: 0;
   display: grid;
-  gap: 6px;
-  font-size: 0.875rem;
+  gap: 2px;
 }
-.chain-list li {
+.chain-step {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: 8px;
+  padding: 6px 8px 6px calc(8px + var(--depth) * 18px);
+  border-radius: 8px;
+  position: relative;
+}
+/* The line that joins a step to the one above it */
+.chain-step:not(:first-child)::before {
+  content: '';
+  position: absolute;
+  left: calc(8px + var(--depth) * 18px + 8px);
+  top: -2px;
+  height: 14px;
+  border-left: 2px solid rgba(255, 255, 255, 0.14);
+}
+.chain-rail {
   display: flex;
-  flex-wrap: wrap;
+  justify-content: center;
+  padding-top: 5px;
+}
+.chain-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px #2a2a2a;
+}
+.chain-body {
+  min-width: 0;
+}
+.chain-head {
+  display: flex;
   gap: 8px;
   align-items: baseline;
 }
-.child-status {
+.chain-name {
+  font-weight: 600;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.chain-status {
   margin-left: auto;
   font-size: 0.8rem;
   font-weight: 600;
+  white-space: nowrap;
+}
+.chain-desc {
+  font-size: 0.8rem;
+  color: #bdbdbd;
+}
+.chain-meta {
+  font-size: 0.78rem;
+  color: #9e9e9e;
+}
+.chain-tag {
+  font-weight: 600;
+}
+.chain-note {
+  font-size: 0.8rem;
+  color: #ffb74d;
+  margin-top: 2px;
+}
+.chain-step.is-current {
+  background: rgba(100, 181, 246, 0.1);
+  box-shadow: inset 3px 0 0 #64b5f6;
+}
+.chain-step.is-current .chain-tag {
+  color: #64b5f6;
+}
+.chain-step.is-side {
+  opacity: 0.72;
 }
 .link {
   background: none;

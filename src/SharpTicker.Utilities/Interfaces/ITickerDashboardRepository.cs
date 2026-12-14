@@ -14,7 +14,7 @@ namespace SharpTicker.Utilities.Interfaces
         where TCronTicker : CronTickerEntity, new()
     {
         Task<TTimeTicker[]> GetTimeTickersAsync(CancellationToken cancellationToken = default, TickerVisibility<TTimeTicker, TCronTicker> visibility = null);
-        Task<PaginationResult<TTimeTicker>> GetTimeTickersPaginatedAsync(int pageNumber, int pageSize, TickerStatus? status = null, string search = null, CancellationToken cancellationToken = default, TickerVisibility<TTimeTicker, TCronTicker> visibility = null);
+        Task<PaginationResult<TTimeTicker>> GetTimeTickersPaginatedAsync(int pageNumber, int pageSize, TickerStatus? status = null, string search = null, CancellationToken cancellationToken = default, TickerVisibility<TTimeTicker, TCronTicker> visibility = null, DateTime? from = null, DateTime? to = null);
         Task<IList<Tuple<TickerStatus, int>>> GetTimeTickerFullDataAsync(CancellationToken cancellationToken, TickerVisibility<TTimeTicker, TCronTicker> visibility = null);
         Task<IList<TickerGraphData>> GetTimeTickersGraphSpecificDataAsync(int pastDays, int futureDays,CancellationToken cancellationToken, TickerVisibility<TTimeTicker, TCronTicker> visibility = null);
         Task<IList<TickerGraphData>> GetCronTickersGraphSpecificDataAsync(int pastDays, int futureDays,CancellationToken cancellationToken, TickerVisibility<TTimeTicker, TCronTicker> visibility = null);
@@ -24,7 +24,7 @@ namespace SharpTicker.Utilities.Interfaces
         Task<PaginationResult<CronTickerEntity>> GetCronTickersPaginatedAsync(int pageNumber, int pageSize, CancellationToken cancellationToken = default, TickerVisibility<TTimeTicker, TCronTicker> visibility = null, bool? isEnabled = null);
         Task AddOnDemandCronTickerOccurrenceAsync(Guid id, CancellationToken cancellationToken = default);
         Task<CronTickerOccurrenceEntity<TCronTicker>[]> GetCronTickersOccurrencesAsync(Guid guid, CancellationToken cancellationToken = default);
-        Task<PaginationResult<CronTickerOccurrenceEntity<TCronTicker>>> GetCronTickersOccurrencesPaginatedAsync(Guid guid, int pageNumber, int pageSize, CancellationToken cancellationToken = default);
+        Task<PaginationResult<CronTickerOccurrenceEntity<TCronTicker>>> GetCronTickersOccurrencesPaginatedAsync(Guid guid, int pageNumber, int pageSize, TickerStatus? status = null, CancellationToken cancellationToken = default, DateTime? from = null, DateTime? to = null);
         Task<IList<CronOccurrenceTickerGraphData>> GetCronTickersOccurrencesGraphDataAsync(Guid guid, CancellationToken cancellationToken = default);
         Task<bool> ToggleCronTickerAsync(Guid id, bool isEnabled, CancellationToken cancellationToken = default);
         bool CancelTickerById(Guid tickerId);

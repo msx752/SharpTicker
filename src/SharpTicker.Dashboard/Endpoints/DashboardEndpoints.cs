@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -432,8 +433,10 @@ public static class DashboardEndpoints
             : null;
         var search = context.Request.Query["search"].ToString();
 
+        var (from, to) = ReadTimeWindow(context);
+
         var scope = VisibilityScope<TTimeTicker, TCronTicker>.For(context);
-        var result = await repository.GetTimeTickersPaginatedAsync(pageNumber, pageSize, status, search, cancellationToken, visibility: scope.Filter);
+        var result = await repository.GetTimeTickersPaginatedAsync(pageNumber, pageSize, status, search, cancellationToken, visibility: scope.Filter, from: from, to: to);
         await WriteJsonWithoutHiddenChildren(context, result, scope.HiddenChildIds(result.Items), dashboardOptions.DashboardJsonOptions);
     }
 
@@ -808,9 +811,31 @@ public static class DashboardEndpoints
         int.TryParse(context.Request.Query["pageSize"].ToString(), out var pageSize);
         if (pageSize < 1) pageSize = 20;
 
+        // An optional status (its name, any case) lists only the runs that ended so; an unknown one is ignored.
+        TickerStatus? status = Enum.TryParse<TickerStatus>(context.Request.Query["status"].ToString(), ignoreCase: true, out var parsedStatus)
+            && Enum.IsDefined(parsedStatus)
+            ? parsedStatus
+            : null;
+
+        var (from, to) = ReadTimeWindow(context);
+
         cronTickerId = await VisibleCron<TTimeTicker, TCronTicker>(context, cronTickerId, cancellationToken);
-        var result = await repository.GetCronTickersOccurrencesPaginatedAsync(cronTickerId, pageNumber, pageSize, cancellationToken);
+        var result = await repository.GetCronTickersOccurrencesPaginatedAsync(cronTickerId, pageNumber, pageSize, status, cancellationToken, from, to);
         await WriteJson(context, result, dashboardOptions.DashboardJsonOptions);
+    }
+
+    /// <summary>
+    /// The optional planned-time window of a list (from and to, ISO 8601). A time without a zone is taken as UTC; a value
+    /// that does not parse leaves that side open. From is included, to is not.
+    /// </summary>
+    internal static (DateTime? From, DateTime? To) ReadTimeWindow(HttpContext context)
+    {
+        static DateTime? Read(string text) =>
+            DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var value)
+                ? DateTime.SpecifyKind(value, DateTimeKind.Utc)
+                : null;
+
+        return (Read(context.Request.Query["from"].ToString()), Read(context.Request.Query["to"].ToString()));
     }
 
     private static async Task GetCronTickerOccurrencesGraphData<TTimeTicker, TCronTicker>(HttpContext context)

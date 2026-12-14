@@ -25,6 +25,11 @@ import { relativeTime } from '@/utilities/relativeTime'
 import { runInitialLoad } from '@/utilities/initialLoad'
 import { createZoneReloadGate } from '@/utilities/zoneReloadGate'
 import { copyText } from '@/utilities/clipboard'
+import { useRoute, useRouter } from 'vue-router'
+import { useDisplay } from 'vuetify'
+import CronTickerDetailPanel from '@/components/crontickerComponents/CronTickerDetailPanel.vue'
+import { jobIdFromQuery, PANEL_BESIDE_LIST_MIN_WIDTH, queryWithJob } from '@/utilities/jobDetail'
+import type { GetCronTickerResponse as CronRow } from '@/http/services/types/cronTickerService.types'
 
 const getCronTickerRangeGraphData = cronTickerService.getTimeTickersGraphDataRange()
 const getCronTickersPaginated = cronTickerService.getCronTickersPaginated()
@@ -42,9 +47,40 @@ const scheduleNote = (expression: string) =>
   scheduleTimeZoneNote(expression, timeZoneStore.schedulerTimeZone) ?? undefined
 
 // A disabled cron is muted, so it stands out in the list without hiding that it exists
-const cronRowProps = ({ item }: { item: { isEnabled?: boolean } }) => ({
-  class: item.isEnabled === false ? 'cron-row-disabled' : '',
+const cronRowProps = ({ item }: { item: { id?: string; isEnabled?: boolean } }) => ({
+  class: [item.isEnabled === false ? 'cron-row-disabled' : '', item.id && item.id === openCronId.value ? 'row-open' : '']
+    .filter(Boolean)
+    .join(' '),
 })
+
+// The details panel shows the cron whose id is in the page address (?id=): Back closes it, the address can be shared,
+// and the home page links to it. The cron is read from the rows on screen, so live updates reach the panel.
+const route = useRoute()
+const router = useRouter()
+const openCronId = computed(() => jobIdFromQuery(route.query.id))
+const openCron = computed(
+  () => (getCronTickersPaginated.response.value?.items ?? []).find((x: CronRow) => x.id === openCronId.value) ?? null,
+)
+const { width: windowWidth } = useDisplay()
+const panelBesideList = computed(() => openCronId.value !== null && windowWidth.value >= PANEL_BESIDE_LIST_MIN_WIDTH)
+// Bumped on every reload of the list, so the open panel reads the latest runs again.
+const listVersion = ref(0)
+const openCronPanel = (id: string) => {
+  const query = queryWithJob(route.query, id)
+  if (openCronId.value) router.replace({ query })
+  else router.push({ query })
+}
+const closeCronPanel = () => {
+  if (openCronId.value) router.replace({ query: queryWithJob(route.query, null) })
+}
+// A click anywhere on a row opens its details, except on the controls the row already has.
+const onCronRowClick = (event: Event, row: { item: CronRow }) => {
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button, a, input, .v-selection-control, .v-chip, .action-buttons-container')) return
+  openCronPanel(row.item.id)
+}
+// The columns the panel shows are hidden while it sits beside the list, so the rest keep room to read.
+const COLUMNS_KEPT_BESIDE_PANEL = ['function', 'isEnabled', 'expression', 'lastRun', 'nextRun', 'actions']
 
 // Pagination state
 const currentPage = ref(1)
@@ -75,6 +111,7 @@ const loadPageData = async () => {
     if (response) {
       totalCount.value = response.totalCount || 0
     }
+    listVersion.value++
   } catch (error) {
     console.error('Failed to load paginated data:', error)
   }
@@ -144,6 +181,7 @@ const onSubmitConfirmDialog = async () => {
     
     // Perform the actual deletion
     await deleteCronTicker.requestAsync(deletedId)
+    if (openCronId.value === deletedId) closeCronPanel()
     
     // Update charts to reflect the deletion
     await updateChartsAfterDeletion(deletedId)
@@ -819,17 +857,17 @@ const headersWithoutReadable = computed(() => {
   return [
     { title: 'Function', key: 'function', sortable: true, visibility: true, minWidth: '180px' },
     { title: 'Enabled', key: 'isEnabled', sortable: false, visibility: true },
-    { title: 'Schedule', key: 'expression', sortable: true, visibility: true },
-    { title: 'Last Run', key: 'lastRun', sortable: false, visibility: true },
-    { title: 'Next Run', key: 'nextRun', sortable: false, visibility: true },
+    { title: 'Schedule', key: 'expression', sortable: true, visibility: true, minWidth: '190px' },
+    { title: 'Last Run', key: 'lastRun', sortable: false, visibility: true, cellProps: { class: 'cell-nowrap' } },
+    { title: 'Next Run', key: 'nextRun', sortable: false, visibility: true, cellProps: { class: 'cell-nowrap' } },
     { title: 'Request Type', key: 'requestType', sortable: false, visibility: true },
     { title: 'Description', key: 'description', sortable: true, visibility: true },
     { title: 'Retry Configuration', key: 'retryIntervals', sortable: false, visibility: true },
     { title: 'Init Identifier', key: 'initIdentifier', sortable: false, visibility: true },
-    { title: 'Created At', key: 'createdAt', sortable: true, visibility: true },
-    { title: 'Updated At', key: 'updatedAt', sortable: true, visibility: true },
+    { title: 'Created At', key: 'createdAt', sortable: true, visibility: true, cellProps: { class: 'cell-words' } },
+    { title: 'Updated At', key: 'updatedAt', sortable: true, visibility: true, cellProps: { class: 'cell-words' } },
     { title: 'Actions', key: 'actions', sortable: false, visibility: true },
-  ]
+  ].filter((h) => !panelBesideList.value || COLUMNS_KEPT_BESIDE_PANEL.includes(h.key))
 })
 
 // Chart toggle state
@@ -861,6 +899,224 @@ const refreshData = async () => {
   <div class="cron-ticker-dashboard">
     <!-- Content Section -->
     <div class="dashboard-content">
+      <!-- Operations Table Section -->
+      <div class="table-section">
+        <div class="section-header">
+          <h2 class="section-title">
+            <v-icon class="section-icon" color="primary">mdi-table</v-icon>
+            Cron Tickers
+          </h2>
+          <div class="table-controls">
+            <!-- Primary Actions Group -->
+            <div class="primary-actions">
+              <div class="action-group">
+                <button
+                  class="premium-action-btn primary-action"
+                  @click="
+                    crudCronTickerDialog.open({
+                      ...({} as GetCronTickerResponse),
+                      isFromDuplicate: true,
+                    })
+                  "
+                >
+                  <div class="btn-icon">
+                    <v-icon size="18">mdi-plus</v-icon>
+                  </div>
+                  <span class="btn-text">Add Ticker</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Search and Info Group -->
+            <div class="search-info-group">
+              <v-chip
+                :color="getCronTickersPaginated.loader.value ? 'warning' : 'success'"
+                variant="tonal"
+                size="small"
+                class="status-chip"
+              >
+                <v-icon size="small" class="mr-1">
+                  {{ getCronTickersPaginated.loader.value ? 'mdi-loading' : 'mdi-check' }}
+                </v-icon>
+                {{
+                  getCronTickersPaginated.loader.value ? 'Loading...' : `${totalCount} total items`
+                }}
+              </v-chip>
+              <v-chip
+                v-if="disabledCount > 0 || showOnlyDisabled"
+                :color="showOnlyDisabled ? 'warning' : undefined"
+                :variant="showOnlyDisabled ? 'flat' : 'tonal'"
+                size="small"
+                class="status-chip disabled-filter-chip"
+                :aria-pressed="showOnlyDisabled"
+                :title="showOnlyDisabled ? 'Show all crons' : 'Show only the disabled crons'"
+                @click="toggleDisabledFilter"
+              >
+                <v-icon size="small" class="mr-1">mdi-pause-circle-outline</v-icon>
+                Disabled {{ disabledCount }}
+              </v-chip>
+            </div>
+
+            <!-- Utility Actions Group -->
+            <div class="utility-actions">
+              <v-btn
+                icon
+                size="small"
+                variant="text"
+                color="primary"
+                @click="refreshData"
+                class="refresh-btn utility-btn"
+              >
+                <v-icon>mdi-refresh</v-icon>
+              </v-btn>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-container">
+          <v-data-table
+            density="compact"
+            :headers="headersWithoutReadable"
+            :loading="getCronTickersPaginated.loader.value"
+            :items="getCronTickersPaginated.response.value?.items || []"
+            item-value="id"
+            :items-per-page="-1"
+            hide-default-footer
+            class="enhanced-table"
+            :row-props="cronRowProps"
+            @click:row="onCronRowClick"
+          >
+            <template v-slot:item.function="{ item }">
+              <button
+                type="button"
+                class="function-open"
+                :data-cron-id="item.id"
+                :aria-expanded="openCronId === item.id"
+                :aria-label="`Show the details of ${item.function}`"
+                @click.stop="openCronPanel(item.id)"
+              >
+                {{ item.function }}
+              </button>
+            </template>
+
+            <template v-slot:item.isEnabled="{ item }">
+              <!-- Icon and text, so the state is not told by colour alone -->
+              <v-chip
+                size="small"
+                variant="tonal"
+                :color="item.isEnabled ? 'success' : 'warning'"
+                :prepend-icon="item.isEnabled ? 'mdi-check-circle-outline' : 'mdi-pause-circle-outline'"
+                class="enabled-chip"
+              >
+                {{ item.isEnabled ? 'Enabled' : 'Disabled' }}
+              </v-chip>
+            </template>
+
+            <template v-slot:item.expression="{ item }">
+              <div class="schedule-cell">
+                <span v-if="scheduleText(item.expression)" class="schedule-text" :title="scheduleNote(item.expression)">
+                  {{ scheduleText(item.expression) }}
+                </span>
+                <button
+                  type="button"
+                  class="schedule-expression"
+                  title="Copy the expression"
+                  @click="copyExpression(item.expression)"
+                >
+                  {{ copiedExpression === item.expression ? 'Copied' : item.expression }}
+                </button>
+              </div>
+            </template>
+
+            <template v-slot:item.lastRun="{ item }">
+              <button
+                v-if="item.lastRun"
+                type="button"
+                class="last-run-cell"
+                :title="item.lastRun + ' (click to open the occurrences)'"
+                @click="onRowAction('occurrences', item)"
+              >
+                <span class="last-run-status" :style="{ color: statusColors[item.lastStatus ?? -1] }">
+                  <v-icon size="10">mdi-circle</v-icon>
+                  {{ statusName(item.lastStatus) }}
+                </span>
+                <span class="last-run-time">{{ relativeTime(item.lastRunAt, clock) }}</span>
+              </button>
+              <span v-else class="no-intervals">—</span>
+            </template>
+
+            <template v-slot:item.nextRun="{ item }">
+              <span
+                :class="{ 'no-intervals': !item.isEnabled || !item.nextRun }"
+                :title="item.isEnabled ? item.nextRun : undefined"
+                >{{ nextRunText(item, clock) }}</span
+              >
+            </template>
+
+            <template v-slot:item.retryIntervals="{ item }">
+              <div class="retry-display" v-if="item.retryIntervals?.length || (item.retries && item.retries > 0)">
+                <div class="retry-header" v-if="item.retries > 0">
+                  <span class="retry-count-label">Max Retries: {{ item.retries }}</span>
+                </div>
+                <span class="retry-sequence" v-if="item.retryIntervals?.length">
+                  <template v-for="(interval, index) in item.retryIntervals" :key="index">
+                    <span class="retry-item">{{ index + 1 }}:{{ interval }}</span>
+                  </template>
+                </span>
+                <span v-else class="no-intervals">(Default: 30s)</span>
+              </div>
+              <span v-else class="no-retries">—</span>
+            </template>
+
+            <template v-slot:item.actions="{ item }">
+              <div class="action-buttons-container">
+                <!-- Edit -->
+                <div class="action-btn-wrapper" title="Edit Ticker">
+                  <button
+                    @click="crudCronTickerDialog.open({ ...item, isFromDuplicate: false })"
+                    class="modern-action-btn edit-btn"
+                    aria-label="Edit ticker"
+                  >
+                    <v-icon size="16">mdi-pencil</v-icon>
+                  </button>
+                </div>
+
+                <!-- Run now -->
+                <div class="action-btn-wrapper" :title="cronRunNowReason(item.isEnabled) ?? 'Run Now'">
+                  <button
+                    @click="RunCronTickerOnDemand(item.id)"
+                    class="modern-action-btn run-btn"
+                    :class="{ 'btn-disabled': !item.isEnabled }"
+                    :disabled="!item.isEnabled || runningNow.has(item.id)"
+                    aria-label="Run now"
+                  >
+                    <v-icon v-if="runningNow.has(item.id)" size="16" class="loading-spin">mdi-loading</v-icon>
+                    <v-icon v-else size="16">mdi-play-outline</v-icon>
+                  </button>
+                </div>
+
+                <!-- The rest, with delete last -->
+                <RowActionsMenu
+                  :actions="cronTickerMenuActions({ isEnabled: item.isEnabled, chartLoading })"
+                  :label="`More actions for ${item.function}`"
+                  @select="(key) => onRowAction(key, item)"
+                />
+              </div>
+            </template>
+          </v-data-table>
+          
+          <!-- Custom pagination footer -->
+          <PaginationFooter
+            :page="currentPage"
+            :page-size="pageSize"
+            :total-count="totalCount"
+            :page-size-options="[10, 20, 50, 100]"
+            @update:page="handlePageChange"
+            @update:page-size="handlePageSizeChange"
+          />
+        </div>
+      </div>
+
       <!-- Analytics Section -->
       <div class="content-card analytics-overview">
         <!-- Chart Toggle Switch - Vertical Edge Design -->
@@ -980,211 +1236,22 @@ const refreshData = async () => {
           </div>
         </div>
       </div>
-
-      <!-- Operations Table Section -->
-      <div class="table-section">
-        <div class="section-header">
-          <h2 class="section-title">
-            <v-icon class="section-icon" color="primary">mdi-table</v-icon>
-            Cron Tickers
-          </h2>
-          <div class="table-controls">
-            <!-- Primary Actions Group -->
-            <div class="primary-actions">
-              <div class="action-group">
-                <button
-                  class="premium-action-btn primary-action"
-                  @click="
-                    crudCronTickerDialog.open({
-                      ...({} as GetCronTickerResponse),
-                      isFromDuplicate: true,
-                    })
-                  "
-                >
-                  <div class="btn-icon">
-                    <v-icon size="18">mdi-plus</v-icon>
-                  </div>
-                  <span class="btn-text">Add Ticker</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- Search and Info Group -->
-            <div class="search-info-group">
-              <v-chip
-                :color="getCronTickersPaginated.loader.value ? 'warning' : 'success'"
-                variant="tonal"
-                size="small"
-                class="status-chip"
-              >
-                <v-icon size="small" class="mr-1">
-                  {{ getCronTickersPaginated.loader.value ? 'mdi-loading' : 'mdi-check' }}
-                </v-icon>
-                {{
-                  getCronTickersPaginated.loader.value ? 'Loading...' : `${totalCount} total items`
-                }}
-              </v-chip>
-              <v-chip
-                v-if="disabledCount > 0 || showOnlyDisabled"
-                :color="showOnlyDisabled ? 'warning' : undefined"
-                :variant="showOnlyDisabled ? 'flat' : 'tonal'"
-                size="small"
-                class="status-chip disabled-filter-chip"
-                :aria-pressed="showOnlyDisabled"
-                :title="showOnlyDisabled ? 'Show all crons' : 'Show only the disabled crons'"
-                @click="toggleDisabledFilter"
-              >
-                <v-icon size="small" class="mr-1">mdi-pause-circle-outline</v-icon>
-                Disabled {{ disabledCount }}
-              </v-chip>
-            </div>
-
-            <!-- Utility Actions Group -->
-            <div class="utility-actions">
-              <v-btn
-                icon
-                size="small"
-                variant="text"
-                color="primary"
-                @click="refreshData"
-                class="refresh-btn utility-btn"
-              >
-                <v-icon>mdi-refresh</v-icon>
-              </v-btn>
-            </div>
-          </div>
-        </div>
-
-        <div class="table-container">
-          <v-data-table
-            density="compact"
-            :headers="headersWithoutReadable"
-            :loading="getCronTickersPaginated.loader.value"
-            :items="getCronTickersPaginated.response.value?.items || []"
-            item-value="id"
-            :items-per-page="-1"
-            hide-default-footer
-            class="enhanced-table"
-            :row-props="cronRowProps"
-          >
-            <template v-slot:item.isEnabled="{ item }">
-              <!-- Icon and text, so the state is not told by colour alone -->
-              <v-chip
-                size="small"
-                variant="tonal"
-                :color="item.isEnabled ? 'success' : 'warning'"
-                :prepend-icon="item.isEnabled ? 'mdi-check-circle-outline' : 'mdi-pause-circle-outline'"
-                class="enabled-chip"
-              >
-                {{ item.isEnabled ? 'Enabled' : 'Disabled' }}
-              </v-chip>
-            </template>
-
-            <template v-slot:item.expression="{ item }">
-              <div class="schedule-cell">
-                <span v-if="scheduleText(item.expression)" class="schedule-text" :title="scheduleNote(item.expression)">
-                  {{ scheduleText(item.expression) }}
-                </span>
-                <button
-                  type="button"
-                  class="schedule-expression"
-                  title="Copy the expression"
-                  @click="copyExpression(item.expression)"
-                >
-                  {{ copiedExpression === item.expression ? 'Copied' : item.expression }}
-                </button>
-              </div>
-            </template>
-
-            <template v-slot:item.lastRun="{ item }">
-              <button
-                v-if="item.lastRun"
-                type="button"
-                class="last-run-cell"
-                :title="item.lastRun + ' (click to open the occurrences)'"
-                @click="onRowAction('occurrences', item)"
-              >
-                <span class="last-run-status" :style="{ color: statusColors[item.lastStatus ?? -1] }">
-                  <v-icon size="10">mdi-circle</v-icon>
-                  {{ statusName(item.lastStatus) }}
-                </span>
-                <span class="last-run-time">{{ relativeTime(item.lastRunAt, clock) }}</span>
-              </button>
-              <span v-else class="no-intervals">—</span>
-            </template>
-
-            <template v-slot:item.nextRun="{ item }">
-              <span
-                :class="{ 'no-intervals': !item.isEnabled || !item.nextRun }"
-                :title="item.isEnabled ? item.nextRun : undefined"
-                >{{ nextRunText(item, clock) }}</span
-              >
-            </template>
-
-            <template v-slot:item.retryIntervals="{ item }">
-              <div class="retry-display" v-if="item.retryIntervals?.length || (item.retries && item.retries > 0)">
-                <div class="retry-header" v-if="item.retries > 0">
-                  <span class="retry-count-label">Max Retries: {{ item.retries }}</span>
-                </div>
-                <span class="retry-sequence" v-if="item.retryIntervals?.length">
-                  <template v-for="(interval, index) in item.retryIntervals" :key="index">
-                    <span class="retry-item">{{ index + 1 }}:{{ interval }}</span>
-                  </template>
-                </span>
-                <span v-else class="no-intervals">(Default: 30s)</span>
-              </div>
-              <span v-else class="no-retries">—</span>
-            </template>
-
-            <template v-slot:item.actions="{ item }">
-              <div class="action-buttons-container">
-                <!-- Edit -->
-                <div class="action-btn-wrapper" title="Edit Ticker">
-                  <button
-                    @click="crudCronTickerDialog.open({ ...item, isFromDuplicate: false })"
-                    class="modern-action-btn edit-btn"
-                    aria-label="Edit ticker"
-                  >
-                    <v-icon size="16">mdi-pencil</v-icon>
-                  </button>
-                </div>
-
-                <!-- Run now -->
-                <div class="action-btn-wrapper" :title="cronRunNowReason(item.isEnabled) ?? 'Run Now'">
-                  <button
-                    @click="RunCronTickerOnDemand(item.id)"
-                    class="modern-action-btn run-btn"
-                    :class="{ 'btn-disabled': !item.isEnabled }"
-                    :disabled="!item.isEnabled || runningNow.has(item.id)"
-                    aria-label="Run now"
-                  >
-                    <v-icon v-if="runningNow.has(item.id)" size="16" class="loading-spin">mdi-loading</v-icon>
-                    <v-icon v-else size="16">mdi-play-outline</v-icon>
-                  </button>
-                </div>
-
-                <!-- The rest, with delete last -->
-                <RowActionsMenu
-                  :actions="cronTickerMenuActions({ isEnabled: item.isEnabled, chartLoading })"
-                  :label="`More actions for ${item.function}`"
-                  @select="(key) => onRowAction(key, item)"
-                />
-              </div>
-            </template>
-          </v-data-table>
-          
-          <!-- Custom pagination footer -->
-          <PaginationFooter
-            :page="currentPage"
-            :page-size="pageSize"
-            :total-count="totalCount"
-            :page-size-options="[10, 20, 50, 100]"
-            @update:page="handlePageChange"
-            @update:page-size="handlePageSizeChange"
-          />
-        </div>
-      </div>
     </div>
+
+    <CronTickerDetailPanel
+      :open="openCronId !== null"
+      :cron-id="openCronId"
+      :cron="openCron"
+      :time-zone="timeZoneStore.schedulerTimeZone || timeZoneStore.effectiveTimeZone"
+      :running-now="!!openCron && runningNow.has(openCron.id)"
+      :version="listVersion"
+      @close="closeCronPanel"
+      @edit="openCron && crudCronTickerDialog.open({ ...openCron, isFromDuplicate: false })"
+      @run-now="openCron && RunCronTickerOnDemand(openCron.id)"
+      @toggle="openCron && ToggleCronTickerEnabled(openCron.id, openCron.isEnabled)"
+      @delete="openCron && onRowAction('delete', openCron)"
+      @all-runs="openCron && onRowAction('occurrences', openCron)"
+    />
 
     <cronOccurrenceDialog.Component
       :ticker-notification-hub="TickerNotificationHub"
@@ -1735,7 +1802,19 @@ const refreshData = async () => {
 }
 
 :deep(.enhanced-table .v-data-table__td) {
+  /* The same cell size as the Time Tickers list, so both lists read alike */
   padding: 8px 12px;
+  line-height: 1.3;
+  height: 52px;
+}
+/* Short values (times) stay on one line instead of breaking inside a word */
+:deep(.enhanced-table tbody td.cell-nowrap) {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+/* Dates and names break between words (date, then time), never inside one, unless a single word is too long */
+:deep(.enhanced-table tbody td.cell-words) {
+  overflow-wrap: break-word;
 }
 
 /* Let cell contents wrap, so the table fits its container instead of scrolling sideways.
@@ -2107,5 +2186,39 @@ const refreshData = async () => {
   .table-section {
     padding: 16px;
   }
+}
+/* Opens the detail panel; looks like the name it replaces */
+.function-open {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.function-open:hover {
+  color: #64b5f6;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.function-open:focus-visible {
+  outline: 2px solid #64b5f6;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+:deep(tr.row-open > td) {
+  background: rgba(100, 181, 246, 0.08) !important;
+}
+:deep(tr.row-open > td:first-child) {
+  box-shadow: inset 3px 0 0 #64b5f6;
+}
+:deep(.enhanced-table tbody tr) {
+  cursor: pointer;
+}
+.table-section {
+  margin-bottom: 24px;
 }
 </style> 

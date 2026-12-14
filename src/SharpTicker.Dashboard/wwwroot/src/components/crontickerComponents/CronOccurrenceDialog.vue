@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { watch, type PropType, toRef, onMounted, onUnmounted, ref } from 'vue'
+import { computed, watch, type PropType, onMounted, onUnmounted, ref } from 'vue'
 import { cronTickerOccurrenceService } from '@/http/services/cronTickerOccurrenceService'
 import { Status } from '@/http/services/types/base/baseHttpResponse.types'
 import { tickerService } from '@/http/services/tickerService'
@@ -12,6 +12,9 @@ import { ConfirmDialogProps } from '@/components/common/ConfirmDialog.vue'
 import PaginationFooter from '@/components/PaginationFooter.vue'
 import { describeExecution } from '@/utilities/dateTimeParser'
 import { useTimeZoneStore } from '@/stores/timeZoneStore'
+import { RUN_STATUS_FILTERS, STATUS_COLORS, STATUS_ICONS, STATUS_WORDS } from '@/utilities/statusStyle'
+import TimeWindowPicker from '@/components/common/TimeWindowPicker.vue'
+import { isWindowSet, windowRange, windowText, type TimeWindow } from '@/utilities/timeWindow'
 
 const timeZoneStore = useTimeZoneStore()
 
@@ -32,6 +35,29 @@ const deleteCronOccurrence = cronTickerOccurrenceService.deleteCronTickerOccurre
 const currentPage = ref(1)
 const pageSize = ref(20)
 const totalCount = ref(0)
+// The status the list is narrowed to (a TickerStatus name), or null for every run. The server filters, so the pages
+// and the count are those of the filtered list.
+const filterStatus = ref<string | null>(null)
+const setFilter = async (status: string | null) => {
+  if (filterStatus.value === status) return
+  filterStatus.value = status
+  currentPage.value = 1
+  await loadPageData()
+}
+// The planned-time window; a ready range is counted from the moment the list loads.
+const timeWindow = ref<TimeWindow>({ key: 'any' })
+const setWindow = async (value: TimeWindow) => {
+  timeWindow.value = value
+  currentPage.value = 1
+  await loadPageData()
+}
+const isFiltered = computed(() => filterStatus.value !== null || isWindowSet(timeWindow.value))
+const clearAllFilters = async () => {
+  filterStatus.value = null
+  timeWindow.value = { key: 'any' }
+  currentPage.value = 1
+  await loadPageData()
+}
 
 // Define headers manually for paginated response
 const headers = ref([
@@ -72,7 +98,7 @@ const hasLoaded = ref(false)
 const loadPageData = async () => {
   if (props.dialogProps.id != undefined) {
     try {
-      const response = await getByCronTickerIdPaginated.requestAsync(props.dialogProps.id, currentPage.value, pageSize.value)
+      const response = await getByCronTickerIdPaginated.requestAsync(props.dialogProps.id, currentPage.value, pageSize.value, filterStatus.value, windowRange(timeWindow.value))
       if (response) {
         totalCount.value = response.totalCount || 0
         hasLoaded.value = true
@@ -103,6 +129,11 @@ const reloadSoon = debounce(() => {
 
 const addHubListeners = async () => {
   props.tickerNotificationHub.onReceiveUpdateCronTickerOccurrence((val:GetCronTickerOccurrenceResponse) => {
+    // With a filter on, a run may enter or leave the list when its status changes: load the page again.
+    if (isFiltered.value) {
+      reloadSoon();
+      return;
+    }
     // Update in-memory items array while preserving lockedAt and lockHolder
     const response = getByCronTickerIdPaginated.response.value;
     if (response && response.items) {
@@ -172,6 +203,8 @@ watch(
     if (isOpen && id != undefined) {
       if (id !== previousId) {
         currentPage.value = 1 // Reset to first page when id changes
+        filterStatus.value = null
+        timeWindow.value = { key: 'any' }
         hasLoaded.value = false
       }
       await syncGroup(id)
@@ -288,7 +321,13 @@ const setRowProp = (propContext: any) => {
     :dialog-props="exceptionDialog.propData"
   />
   
-  <v-dialog v-model="toRef(isOpen).value" max-width="1400" persistent>
+  <!-- Read-only: a click outside or Escape closes it (the edit dialogs stay persistent so typed input is not lost) -->
+  <v-dialog
+    :model-value="isOpen"
+    max-width="1400"
+    @update:model-value="(open: boolean) => !open && emit('close')"
+    @keydown.esc.stop.prevent="emit('close')"
+  >
     <v-card class="occurrences-dialog">
       <!-- Header -->
       <v-card-title class="dialog-header">
@@ -315,6 +354,32 @@ const setRowProp = (propContext: any) => {
 
       <!-- Content -->
       <v-card-text class="dialog-content">
+        <!-- Status filter: narrows the runs on the server, so pages and counts follow it -->
+        <TimeWindowPicker class="mb-3" :model-value="timeWindow" @update:model-value="setWindow" />
+        <div class="status-filter" role="group" aria-label="Show runs by status">
+          <button
+            type="button"
+            class="filter-chip"
+            :class="{ active: filterStatus === null }"
+            :aria-pressed="filterStatus === null"
+            @click="setFilter(null)"
+          >
+            All runs
+          </button>
+          <button
+            v-for="s in RUN_STATUS_FILTERS"
+            :key="s"
+            type="button"
+            class="filter-chip"
+            :class="{ active: filterStatus === s }"
+            :aria-pressed="filterStatus === s"
+            :style="filterStatus === s ? { color: STATUS_COLORS[s], borderColor: STATUS_COLORS[s], backgroundColor: `${STATUS_COLORS[s]}22` } : {}"
+            @click="setFilter(s)"
+          >
+            <v-icon size="14" :color="STATUS_COLORS[s]" aria-hidden="true">{{ STATUS_ICONS[s] }}</v-icon>
+            {{ STATUS_WORDS[s] }}
+          </button>
+        </div>
         <div v-if="getByCronTickerIdPaginated.loader.value && !hasLoaded" class="loading-container">
           <v-progress-circular indeterminate color="primary" size="64"></v-progress-circular>
           <p class="loading-text">Loading occurrences...</p>
@@ -322,8 +387,18 @@ const setRowProp = (propContext: any) => {
 
         <div v-else-if="!getByCronTickerIdPaginated.response.value || getByCronTickerIdPaginated.response.value?.items?.length === 0" class="empty-state">
           <v-icon size="64" color="grey-lighten-1">mdi-calendar-remove</v-icon>
-          <h3 class="empty-title">No Occurrences Found</h3>
-          <p class="empty-subtitle">This cron ticker hasn't been executed yet.</p>
+          <template v-if="isFiltered">
+            <h3 class="empty-title">
+              No {{ filterStatus ? STATUS_WORDS[filterStatus as keyof typeof STATUS_WORDS].toLowerCase() + ' ' : '' }}runs
+              {{ windowText(timeWindow) }}
+            </h3>
+            <p class="empty-subtitle">No run of this cron ticker matches the filter.</p>
+            <v-btn variant="tonal" size="small" class="mt-3" @click="clearAllFilters">Show all runs</v-btn>
+          </template>
+          <template v-else>
+            <h3 class="empty-title">No Occurrences Found</h3>
+            <p class="empty-subtitle">This cron ticker hasn't been executed yet.</p>
+          </template>
         </div>
 
         <div v-else class="table-container">
@@ -880,5 +955,37 @@ const setRowProp = (propContext: any) => {
   :deep(.enhanced-table .v-data-table__td) {
     padding: 4px 6px;
   }
+}
+.status-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: none;
+  color: #e0e0e0;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.filter-chip:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+.filter-chip.active {
+  border-color: #64b5f6;
+  background: rgba(100, 181, 246, 0.14);
+  color: #90caf9;
+}
+.filter-chip:focus-visible {
+  outline: 2px solid #64b5f6;
+  outline-offset: 2px;
 }
 </style>

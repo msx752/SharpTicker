@@ -451,6 +451,87 @@ public abstract class DashboardApiReadTests<TFixture> : IClassFixture<TFixture> 
         Assert.True(page.GetProperty("hasNextPage").GetBoolean());
     }
 
+    [Theory]
+    [InlineData("Failed")]
+    [InlineData("failed")]
+    [InlineData("FAILED")]
+    public async Task CronTickerOccurrencesPaginated_FiltersByStatus_IgnoringCase(string status)
+    {
+        var page = await _api.GetAsync($"/cron-ticker-occurrences/{DashboardApiFixture.CronId}/paginated?pageNumber=1&pageSize=20&status={status}");
+
+        Assert.Equal(new[] { DashboardApiFixture.OccurrenceFailedId }, Ids(page.GetProperty("items")));
+        Assert.Equal(1, page.GetProperty("totalCount").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("NoSuchStatus")]
+    [InlineData("99")]
+    [InlineData("")]
+    public async Task CronTickerOccurrencesPaginated_ListsEveryRun_WhenTheStatusIsUnknownOrMissing(string status)
+    {
+        var page = await _api.GetAsync($"/cron-ticker-occurrences/{DashboardApiFixture.CronId}/paginated?pageNumber=1&pageSize=20&status={status}");
+
+        Assert.Equal(3, page.GetProperty("totalCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task CronTickerOccurrencesPaginated_FiltersOnlyThatCronsRuns()
+    {
+        var other = await _api.GetAsync($"/cron-ticker-occurrences/{DashboardApiFixture.PausedCronId}/paginated?pageNumber=1&pageSize=20&status=Failed");
+
+        Assert.Equal(0, other.GetProperty("totalCount").GetInt32());
+    }
+
+    private string Day(DateTime day) => Uri.EscapeDataString(day.ToString("yyyy-MM-ddTHH:mm:ssZ"));
+
+    [Fact]
+    public async Task TimeTickersPaginated_ListsOnlyTheJobsPlannedInsideTheWindow()
+    {
+        var today = await _api.GetAsync($"/time-tickers/paginated?from={Day(_api.Today)}&to={Day(_api.Tomorrow)}");
+        var fromToday = await _api.GetAsync($"/time-tickers/paginated?from={Day(_api.Today)}");
+        var untilToday = await _api.GetAsync($"/time-tickers/paginated?to={Day(_api.Today)}");
+
+        Assert.Equal(new[] { DashboardApiFixture.FailedId }, Ids(today.GetProperty("items")));
+        Assert.Equal(1, today.GetProperty("totalCount").GetInt32());
+        Assert.Equal(new[] { DashboardApiFixture.QueuedId, DashboardApiFixture.FailedId }, Ids(fromToday.GetProperty("items")));
+        Assert.Equal(new[] { DashboardApiFixture.DoneId }, Ids(untilToday.GetProperty("items")));
+    }
+
+    [Fact]
+    public async Task TimeTickersPaginated_CombinesTheWindowWithTheStatus()
+    {
+        var match = await _api.GetAsync($"/time-tickers/paginated?status=Failed&from={Day(_api.Today)}&to={Day(_api.Tomorrow)}");
+        var noMatch = await _api.GetAsync($"/time-tickers/paginated?status=Done&from={Day(_api.Today)}&to={Day(_api.Tomorrow)}");
+
+        Assert.Equal(new[] { DashboardApiFixture.FailedId }, Ids(match.GetProperty("items")));
+        Assert.Equal(0, noMatch.GetProperty("totalCount").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("not-a-date")]
+    [InlineData("")]
+    public async Task TimeTickersPaginated_IgnoresAWindowEndThatDoesNotParse(string value)
+    {
+        var page = await _api.GetAsync($"/time-tickers/paginated?from={value}&to={value}");
+
+        Assert.Equal(3, page.GetProperty("totalCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task CronTickerOccurrencesPaginated_ListsOnlyTheRunsPlannedInsideTheWindow()
+    {
+        var url = $"/cron-ticker-occurrences/{DashboardApiFixture.CronId}/paginated?pageNumber=1&pageSize=20";
+        var today = await _api.GetAsync($"{url}&from={Day(_api.Today)}&to={Day(_api.Tomorrow)}");
+        var fromToday = await _api.GetAsync($"{url}&from={Day(_api.Today)}");
+        var failedToday = await _api.GetAsync($"{url}&status=Failed&from={Day(_api.Today)}&to={Day(_api.Tomorrow)}");
+        var doneToday = await _api.GetAsync($"{url}&status=Done&from={Day(_api.Today)}&to={Day(_api.Tomorrow)}");
+
+        Assert.Equal(new[] { DashboardApiFixture.OccurrenceFailedId }, Ids(today.GetProperty("items")));
+        Assert.Equal(2, fromToday.GetProperty("totalCount").GetInt32());
+        Assert.Equal(1, failedToday.GetProperty("totalCount").GetInt32());
+        Assert.Equal(0, doneToday.GetProperty("totalCount").GetInt32());
+    }
+
     [Fact]
     public async Task CronTickerOccurrencesGraphData_IsOneEntryPerDayForFourteenDaysStartingAWeekAgo()
     {

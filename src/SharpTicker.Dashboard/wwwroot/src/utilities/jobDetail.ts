@@ -59,3 +59,43 @@ export const COLUMNS_SHOWN_IN_PANEL = ['RequestType', 'executedAt', 'durationTex
 export function columnsBesidePanel<H extends { key: string }>(headers: H[], panelBesideList: boolean): H[] {
   return panelBesideList ? headers.filter((h) => !COLUMNS_SHOWN_IN_PANEL.includes(h.key)) : headers
 }
+
+/**
+ * The error of a job as the server stores it: JSON with Message and StackTrace (the scheduler writes it that way), or
+ * plain text from older rows and other writers. Read the same way as the exception dialog does.
+ */
+export function exceptionParts(text: string | null | undefined): { message: string; stackTrace: string | null } | null {
+  if (!text) return null
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (typeof parsed === 'string') return { message: parsed, stackTrace: null }
+    if (parsed && typeof parsed === 'object') {
+      const o = parsed as Record<string, unknown>
+      const message = o.Message ?? o.message
+      if (typeof message === 'string') {
+        const trace = o.StackTrace ?? o.StackTraceString ?? o.stackTrace ?? o.stack
+        return { message, stackTrace: typeof trace === 'string' && trace.trim() !== '' ? trace : null }
+      }
+    }
+  } catch {
+    // not JSON: plain text
+  }
+  return { message: text, stackTrace: null }
+}
+
+/** The statuses the time ticker list can be filtered to, as the server names them. */
+export const LIST_STATUS_FILTERS = ['Idle', 'Queued', 'InProgress', 'Done', 'DueDone', 'Failed', 'Cancelled', 'Skipped'] as const
+
+/** The status filter in the page address (?status=), or null when it is missing or not one the list knows. */
+export function statusFromQuery(value: unknown): string | null {
+  const status = jobIdFromQuery(value)
+  return status && (LIST_STATUS_FILTERS as readonly string[]).includes(status) ? status : null
+}
+
+/** The page address with the status filter set, or removed when there is none; the other values are kept. */
+export function queryWithStatus<Q extends Record<string, unknown>>(query: Q, status: string | null): Q {
+  const next: Record<string, unknown> = { ...query }
+  if (status) next.status = status
+  else delete next.status
+  return next as Q
+}

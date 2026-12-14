@@ -62,11 +62,23 @@ namespace SharpTicker.Dashboard.Infrastructure.Dashboard
         public async Task<TTimeTicker[]> GetTimeTickersAsync(CancellationToken cancellationToken, TickerVisibility<TTimeTicker, TCronTicker> visibility = null)
             => await _persistenceProvider.GetTimeTickers(visibility?.TimeTickers, cancellationToken);
         
-        public async Task<PaginationResult<TTimeTicker>> GetTimeTickersPaginatedAsync(int pageNumber, int pageSize, TickerStatus? status = null, string search = null, CancellationToken cancellationToken = default, TickerVisibility<TTimeTicker, TCronTicker> visibility = null)
+        public async Task<PaginationResult<TTimeTicker>> GetTimeTickersPaginatedAsync(int pageNumber, int pageSize, TickerStatus? status = null, string search = null, CancellationToken cancellationToken = default, TickerVisibility<TTimeTicker, TCronTicker> visibility = null, DateTime? from = null, DateTime? to = null)
         {
-            var predicate = BuildTimeTickerFilter(status, search).And(visibility?.TimeTickers);
+            var start = from ?? default;
+            var end = to ?? default;
+            var predicate = BuildTimeTickerFilter(status, search)
+                .And(BuildTimeRange<TTimeTicker>(from, to, x => x.ExecutionTime >= start, x => x.ExecutionTime < end))
+                .And(visibility?.TimeTickers);
             return await _persistenceProvider.GetTimeTickersPaginated(predicate, pageNumber, pageSize, cancellationToken);
         }
+
+        /// <summary>
+        /// The planned-time window of a dashboard list: from is included, to is not; a missing end leaves that side open.
+        /// The two conditions are passed in because each entity names its planned time on its own type.
+        /// </summary>
+        internal static Expression<Func<T, bool>> BuildTimeRange<T>(DateTime? from, DateTime? to,
+            Expression<Func<T, bool>> fromCondition, Expression<Func<T, bool>> toCondition)
+            => (from.HasValue ? fromCondition : null).And(to.HasValue ? toCondition : null);
 
         internal static Expression<Func<TTimeTicker, bool>> BuildTimeTickerFilter(TickerStatus? status, string search)
         {
@@ -525,9 +537,17 @@ namespace SharpTicker.Dashboard.Infrastructure.Dashboard
             return await _persistenceProvider.GetAllCronTickerOccurrences(x => x.CronTickerId == cronTickerId, cancellationToken);
         }
         
-        public async Task<PaginationResult<CronTickerOccurrenceEntity<TCronTicker>>> GetCronTickersOccurrencesPaginatedAsync(Guid cronTickerId, int pageNumber, int pageSize, CancellationToken cancellationToken)
+        public async Task<PaginationResult<CronTickerOccurrenceEntity<TCronTicker>>> GetCronTickersOccurrencesPaginatedAsync(Guid cronTickerId, int pageNumber, int pageSize, TickerStatus? status = null, CancellationToken cancellationToken = default, DateTime? from = null, DateTime? to = null)
         {
-            return await _persistenceProvider.GetAllCronTickerOccurrencesPaginated(x => x.CronTickerId == cronTickerId, pageNumber, pageSize, cancellationToken);
+            // Without a status or a window every run of the cron is listed, as before.
+            Expression<Func<CronTickerOccurrenceEntity<TCronTicker>, bool>> predicate = status is { } s
+                ? x => x.CronTickerId == cronTickerId && x.Status == s
+                : x => x.CronTickerId == cronTickerId;
+            var start = from ?? default;
+            var end = to ?? default;
+            predicate = predicate.And(BuildTimeRange<CronTickerOccurrenceEntity<TCronTicker>>(from, to,
+                x => x.ExecutionTime >= start, x => x.ExecutionTime < end));
+            return await _persistenceProvider.GetAllCronTickerOccurrencesPaginated(predicate, pageNumber, pageSize, cancellationToken);
         }
 
         public async Task<IList<CronOccurrenceTickerGraphData>> GetCronTickersOccurrencesGraphDataAsync(Guid guid, CancellationToken cancellationToken)

@@ -54,6 +54,15 @@ describe('cron ticker menu', () => {
     expect(actions[actions.length - 1]).toMatchObject({ key: 'delete', danger: true })
   })
 
+  it('lists the views first and Disable right above Delete', () => {
+    expect(cronTickerMenuActions({ isEnabled: true, chartLoading: false }).map((a) => a.key)).toEqual([
+      'occurrences',
+      'chart',
+      'toggle',
+      'delete',
+    ])
+  })
+
   it('explains why a disabled cron cannot run now', () => {
     expect(cronRunNowReason(false)).toBeDefined()
     expect(cronRunNowReason(true)).toBeUndefined()

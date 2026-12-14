@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { attemptText, columnsBesidePanel, findJob, jobIdFromQuery, queryWithJob } from '@/utilities/jobDetail'
+import {
+  attemptText,
+  columnsBesidePanel,
+  exceptionParts,
+  findJob,
+  jobIdFromQuery,
+  queryWithJob,
+  queryWithStatus,
+  statusFromQuery,
+} from '@/utilities/jobDetail'
 import type { GetTimeTickerResponse } from '@/http/services/types/timeTickerService.types'
 
 const job = (id: string, children: GetTimeTickerResponse[] = []) =>
@@ -79,5 +88,47 @@ describe('columnsBesidePanel', () => {
     expect(columnsBesidePanel(headers, true).map((h) => h.key)).toEqual([
       'selection', 'function', 'status', 'description', 'executionTimeFormatted', 'actions', 'treeMarker',
     ])
+  })
+})
+
+describe('exceptionParts', () => {
+  it('reads the JSON the scheduler stores', () => {
+    expect(exceptionParts('{"Message":"SMTP refused","StackTrace":"at Mail.Send() in Mail.cs:line 12"}')).toEqual({
+      message: 'SMTP refused',
+      stackTrace: 'at Mail.Send() in Mail.cs:line 12',
+    })
+  })
+
+  it('has no stack trace when the JSON has none or an empty one', () => {
+    expect(exceptionParts('{"Message":"Boom","StackTrace":""}')).toEqual({ message: 'Boom', stackTrace: null })
+    expect(exceptionParts('{"message":"boom"}')).toEqual({ message: 'boom', stackTrace: null })
+  })
+
+  it('keeps plain text and a JSON string as the message', () => {
+    expect(exceptionParts('Timeout after 30 s')).toEqual({ message: 'Timeout after 30 s', stackTrace: null })
+    expect(exceptionParts('"quoted"')).toEqual({ message: 'quoted', stackTrace: null })
+  })
+
+  it('keeps JSON without a message as text, and returns null for nothing', () => {
+    expect(exceptionParts('{"Code":5}')).toEqual({ message: '{"Code":5}', stackTrace: null })
+    expect(exceptionParts('')).toBeNull()
+    expect(exceptionParts(null)).toBeNull()
+  })
+})
+
+describe('statusFromQuery and queryWithStatus', () => {
+  it('reads a known status and ignores anything else', () => {
+    expect(statusFromQuery('Failed')).toBe('Failed')
+    expect(statusFromQuery(['Skipped', 'Done'])).toBe('Skipped')
+    expect(statusFromQuery('failed')).toBeNull()
+    expect(statusFromQuery('<b>')).toBeNull()
+    expect(statusFromQuery(undefined)).toBeNull()
+  })
+
+  it('sets or removes the status and keeps the rest', () => {
+    const query = { id: 'a', status: 'Failed' }
+    expect(queryWithStatus(query, 'Done')).toEqual({ id: 'a', status: 'Done' })
+    expect(queryWithStatus(query, null)).toEqual({ id: 'a' })
+    expect(query).toEqual({ id: 'a', status: 'Failed' })
   })
 })

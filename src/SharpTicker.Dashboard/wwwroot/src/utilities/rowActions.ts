@@ -51,20 +51,22 @@ export interface CronTickerRowState {
   chartLoading: boolean
 }
 
+// The views come first; Disable and Delete sit at the bottom, Delete last, so the first entry under the pointer never
+// changes a cron.
 export function cronTickerMenuActions(state: CronTickerRowState): RowAction[] {
   return [
-    {
-      key: 'toggle',
-      label: state.isEnabled ? 'Disable' : 'Enable',
-      icon: 'mdi-power',
-    },
+    { key: 'occurrences', label: 'View occurrences', icon: 'mdi-folder-open' },
     {
       key: 'chart',
       label: 'Show occurrences chart',
       icon: 'mdi-chart-areaspline',
       disabledReason: state.chartLoading ? 'The chart is loading.' : undefined,
     },
-    { key: 'occurrences', label: 'View occurrences', icon: 'mdi-folder-open' },
+    {
+      key: 'toggle',
+      label: state.isEnabled ? 'Disable' : 'Enable',
+      icon: 'mdi-power',
+    },
     { key: 'delete', label: 'Delete', icon: 'mdi-trash-can', danger: true },
   ]
 }

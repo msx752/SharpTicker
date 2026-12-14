@@ -147,11 +147,15 @@ const getTimeTickersPaginated = () => {
         pageNumber: number = 1,
         pageSize: number = 20,
         status?: string,
-        search?: string
+        search?: string,
+        window?: { from?: string; to?: string }
     ) => {
         const paramData: Record<string, string | number> = { pageNumber, pageSize };
         if (status) paramData.status = status;
         if (search) paramData.search = search;
+        // The planned-time window (UTC ISO); an open side is not sent.
+        if (window?.from) paramData.from = window.from;
+        if (window?.to) paramData.to = window.to;
         const response = await baseHttp.sendAsync("GET", "time-tickers/paginated", { paramData });
         return processResponse(response);
     };

@@ -99,10 +99,14 @@ const getByCronTickerIdPaginated = () => {
             return response;
     };
     
-    const requestAsync = async (id: string | undefined, pageNumber: number = 1, pageSize: number = 20) => {
-        const response = await baseHttp.sendAsync("GET", `cron-ticker-occurrences/${id}/paginated`, { 
-            paramData: { pageNumber, pageSize } 
-        });
+    // status, when given, lists only the runs with that status (its name, as the server's TickerStatus).
+    // window, when given, is the planned-time window (UTC ISO); an open side is not sent.
+    const requestAsync = async (id: string | undefined, pageNumber: number = 1, pageSize: number = 20, status?: string | null, window?: { from?: string; to?: string }) => {
+        const paramData: Record<string, string | number> = { pageNumber, pageSize };
+        if (status) paramData.status = status;
+        if (window?.from) paramData.from = window.from;
+        if (window?.to) paramData.to = window.to;
+        const response = await baseHttp.sendAsync("GET", `cron-ticker-occurrences/${id}/paginated`, { paramData });
         return processResponse(response);
     };
     
